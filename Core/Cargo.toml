@@ -1,0 +1,10 @@
+[package]
+name = "moath_save_core"
+version = "0.1.0"
+edition = "2021"
+description = "Safe, format-agnostic primitives for inspecting user-provided save files"
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
