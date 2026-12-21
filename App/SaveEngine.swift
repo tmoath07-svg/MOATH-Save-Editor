@@ -209,6 +209,69 @@ private func saveTrailer(keys: SaveKeys, covered: [UInt8]) -> [UInt8] {
 
 // MARK: - AES-256-CTR (تشفير العداد ECB عبر CommonCrypto ثم XOR)
 
+private func aesECBEncrypt(key: [UInt8], blocks: [UInt8]) throws -> [UInt8] {
+    precondition(blocks.count % 16 == 0)
+    if blocks.isEmpty { return [] }
+    var out = [UInt8](repeating: 0, count: blocks.count)
+    var moved = 0
+    let status: Int32 = key.withUnsafeBytes { keyPtr in
+        blocks.withUnsafeBytes { inPtr in
+            out.withUnsafeMutableBytes { outPtr in
+                // kCCEncrypt=0, kCCAlgorithmAES=0, kCCOptionECBMode=2
+                ccCrypt(0, 0, 2,
+                        keyPtr.baseAddress, key.count, nil,
+                        inPtr.baseAddress, blocks.count,
+                        outPtr.baseAddress, out.count, &moved)
+            }
+        }
+    }
+    guard status == 0, moved == blocks.count else {
+        throw fail("فشل تشفير AES (CommonCrypto \(status))")
+    }
+    return out
+}
+
+/// AES-256-CTR بعدّاد 128-bit big-endian يبدأ من keys.counter. نفس العملية للفك والتشفير.
+private func ctrCrypt(keys: SaveKeys, data: [UInt8]) throws -> [UInt8] {
+    guard keys.key.count == 32, keys.counter.count == 16 else {
+        throw fail("حجم المفتاح أو العدّاد غير صحيح")
+    }
+    if data.isEmpty { return [] }
+    let blockCount = (data.count + 15) / 16
+    var counters = [UInt8]()
+    counters.reserveCapacity(blockCount * 16)
+    var counter = [UInt8](keys.counter)
+    for _ in 0..<blockCount {
+        counters.append(contentsOf: counter)
+        var i = 15
+        while i >= 0 {
+            counter[i] = counter[i] &+ 1
+            if counter[i] != 0 { break }
+            i -= 1
+        }
+    }
+    let keystream = try aesECBEncrypt(key: [UInt8](keys.key), blocks: counters)
+    var out = [UInt8](repeating: 0, count: data.count)
+    for i in 0..<data.count { out[i] = data[i] ^ keystream[i] }
+    return out
+}
+
+private func pkcs7Pad(_ data: [UInt8]) -> [UInt8] {
+    let n = 16 - (data.count % 16)
+    return data + [UInt8](repeating: UInt8(n), count: n)
+}
+
+private func pkcs7Unpad(_ data: [UInt8]) -> [UInt8]? {
+    guard !data.isEmpty, data.count % 16 == 0 else { return nil }
+    let n = Int(data[data.count - 1])
+    guard n >= 1, n <= 16, n <= data.count else { return nil }
+    for i in (data.count - n)..<data.count where data[i] != UInt8(n) { return nil }
+    return Array(data[..<(data.count - n)])
+}
+
+// MARK: - LZ4 raw block
+
+
 enum SaveEngine {
     static func fetchKeys() async throws -> SaveKeys { SaveKeys(key: Data(), counter: Data(), inner: [], outer: []) }
     static func decodeASAV(_ data: Data, keys: SaveKeys) throws -> Data { data }
