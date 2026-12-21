@@ -445,98 +445,17 @@ struct ContentView: View {
         return lines
     }
 
-    private var ammoTab: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            if let state = featureState, !state.ammoSummary.isEmpty {
-                featureInfo(state.ammoSummary.enumerated().map {
-                    "\($0.offset == 0 ? "Lucia" : "Jason"): \($0.element)"
-                })
-            }
-            featureToggle("تعبئة الذخيرة للحد الكامل",
-                          "كل أنواع الذخيرة القياسية اللي تحملها الشخصيتان",
-                          $featureOptions.refillAmmo)
-            featureToggle("إضافة الذخيرة الناقصة",
-                          "إضافة الأنواع القياسية غير الموجودة بحمولة كاملة",
-                          $featureOptions.addMissingAmmo)
-            Text("إضافة أسلحة جديدة غير مفعّلة: تحتاج كتالوج الأسلحة الكامل وبناء صفوفها، ولسه ما نُقل بأمان.")
-                .font(.caption).foregroundStyle(Color.sgText.opacity(0.6))
-        }
-    }
+    private var ammoTab: some View { Text("ammoTab") }
 
-    private var statsTab: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            if let state = featureState, !state.statsSummary.isEmpty {
-                featureInfo(state.statsSummary)
-            }
-            featureToggle("رفع الإحصائيات المختارة",
-                          "القتلات 10,000 — إصابات الرأس 5,000 — الوفيات والقبض 0 — سرقة السيارات 1,000",
-                          $featureOptions.statsMax)
-        }
-    }
+    private var statsTab: some View { Text("statsTab") }
 
-    private var completionTab: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            if let pct = featureState?.completionPercent {
-                featureInfo(["نسبة الإكمال الحالية: \(String(format: "%.2f", pct))%"])
-            }
-            featureToggle("إكمال العدّادات للحد الأقصى",
-                          "مهام جانبية، عصابات، خزنات، سباقات، تحديات وغيرها + نسب الفئات 100%",
-                          $featureOptions.completionMax)
-            Text("تنبيه: اللعبة قد تعيد حساب بعض العدّادات من سجلاتها عند الحفظ التالي، فبعض النسب قد ترجع.")
-                .font(.caption).foregroundStyle(Color.sgTangerine)
-        }
-    }
+    private var completionTab: some View { Text("completionTab") }
 
-    private var garageTab: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            if let state = featureState {
-                featureInfo(["سيارات في القائمة: \(state.vehicleCount)",
-                             "مجموع تكاليف الإصلاح الحالية: \(state.repairTotal.formatted())"])
-            }
-            featureToggle("إصلاح مجاني لكل السيارات",
-                          "تصفير تكلفة إصلاح كل سيارة في القائمة",
-                          $featureOptions.garageFreeRepair)
-            Text("إضافة سيارات جديدة للكراج غير مفعّلة: تحتاج سجلات مركبات كاملة وكتالوج 334 سيارة، ونقلها الخاطئ قد يفسد التخزينة.")
-                .font(.caption).foregroundStyle(Color.sgText.opacity(0.6))
-        }
-    }
+    private var garageTab: some View { Text("garageTab") }
 
-    private var wardrobeTab: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            if let state = featureState {
-                featureInfo(wardrobeLines(state))
-            }
-            featureToggle("تعبئة الدروع للحد الأقصى",
-                          "كل قطع دروع الأزياء المحفوظة للشخصيتين",
-                          $featureOptions.wardrobeArmourFull)
-            Text("إضافة/لبس قطع جديدة غير مفعّلة: تحتاج كتالوج 4,873 قطعة وسجلات الأزياء، ولسه ما نُقلت بأمان.")
-                .font(.caption).foregroundStyle(Color.sgText.opacity(0.6))
-        }
-    }
+    private var wardrobeTab: some View { Text("wardrobeTab") }
 
-    private var worldTab: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            if let state = featureState, !worldLines(state).isEmpty {
-                featureInfo(worldLines(state))
-            }
-            featureToggle("صحة كاملة (250)", "صحة الشخصية اللي حُفظت بها اللعبة",
-                          $featureOptions.worldHealthFull)
-            HStack {
-                Text("ضبط الساعة").font(.subheadline.weight(.semibold))
-                Spacer()
-                Picker("الساعة", selection: $featureOptions.worldHour) {
-                    Text("بدون تغيير").tag(nil as Int?)
-                    ForEach(0..<24, id: \.self) { h in
-                        Text(String(format: "%02d:00", h)).tag(h as Int?)
-                    }
-                }
-                .pickerStyle(.menu)
-                .disabled(busy)
-            }
-            .padding(12)
-            .background(Color.sgBackground, in: RoundedRectangle(cornerRadius: 12))
-        }
-    }
+    private var worldTab: some View { Text("worldTab") }
 
     @ViewBuilder
     private var moneyTab: some View {
