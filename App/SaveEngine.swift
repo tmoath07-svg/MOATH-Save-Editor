@@ -1041,6 +1041,9 @@ final class SectionEditor {
 
     var isDirty: Bool { !replacements.isEmpty || !appends.isEmpty }
 
+    func rawText(_ node: JSONNode) -> String {
+        String(decoding: original[node.range], as: UTF8.self)
+    }
     func setNumber(_ node: JSONNode, old: Int64, new: Int64) throws {
         guard node.int64Value == old else {
             throw fail("التحقق من التوكن القديم فشل (متوقع \(old))")
@@ -1246,6 +1249,7 @@ struct AccountInfo {
 /// نموذج مخزون شخصية واحدة: المصفوفات المتوازية + التتبع بالأبناء عبر ParentGuids.
 final class InventoryModel {
     let editor: SectionEditor
+    let invNode: JSONNode
     private var arrayNodes: [String: JSONNode] = [:]
     var guid: [Int64] = []
     var parent: [Int64] = []
@@ -1260,6 +1264,7 @@ final class InventoryModel {
 
     init(invNode: JSONNode, editor: SectionEditor) throws {
         self.editor = editor
+        self.invNode = invNode
         guard let main = invNode.member(MoneyConst.kMain) else {
             throw fail("بنية المخزون غير متوقعة: لا قائمة رئيسية")
         }
@@ -1449,6 +1454,47 @@ final class InventoryModel {
         flag.append(false)
         flagNodes.append(nil)
         return newGuid
+    }
+    /// إضافة قطعة ملابس: صف في قائمة wardrobe (list 4) تحت حاوية wardrobe،
+    /// أعمدة منسوخة البنية من صف موجود، وتسجيل Items=(row<<4)|4.
+    func addWardrobeItem(item itemValue: Int64, slot slotValue: Int64) throws -> Bool {
+        guard let sub = invNode.member("$0x9098d12e") else {
+            throw fail("لا قائمة ملابس في التخزينة")
+        }
+        let existing = sub.member(MoneyConst.kItem)?.dataElements ?? []
+        if existing.contains(where: { $0.int64Value == itemValue }) { return false }
+        let wardrobeItem = Int64(joaatName("wardrobe"))
+        let wardrobeSlot = Int64(joaatName("slotid_wardrobe"))
+        guard let container = (0..<guid.count).first(where: {
+            item[$0] == wardrobeItem && slot[$0] == wardrobeSlot
+        }) else { throw fail("لا حاوية ملابس في التخزينة") }
+        let parentIdx = try parentIndex(ofGuid: guid[container])
+        let newGuid = try freshGuid()
+        let row = existing.count
+        for (key, column) in sub.members {
+            guard let arrayNode = column.dataArrayNode,
+                  let elements = column.dataElements, !elements.isEmpty else { continue }
+            let value: String
+            switch key {
+            case MoneyConst.kGuid: value = String(newGuid)
+            case MoneyConst.kParent: value = String(parentIdx)
+            case MoneyConst.kItem: value = String(itemValue)
+            case MoneyConst.kSlot: value = String(slotValue)
+            case MoneyConst.kQty: value = "1"
+            case MoneyConst.kFlag: value = "false"
+            default:
+                // أعمدة إضافية (حالة ارتداء/اهتراء): صفر رقمي أو نسخ أول قيمة نصية/منطقية بأمان
+                if elements[0].int64Value != nil { value = "0" }
+                else if elements[0].boolValue != nil { value = "false" }
+                else { value = editor.rawText(elements[0]) }
+            }
+            try editor.appendValue(arrayNode: arrayNode, value: value)
+        }
+        guard let itemsNode = arrayNodes[MoneyConst.kItems] else {
+            throw fail("لا مصفوفة Items للتسجيل")
+        }
+        try editor.appendValue(arrayNode: itemsNode, value: String((row << 4) | 4))
+        return true
     }
 }
 

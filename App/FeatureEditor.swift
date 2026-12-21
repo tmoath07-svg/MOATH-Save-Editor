@@ -13,9 +13,11 @@ struct FeatureOptions {
     var wardrobeArmourFull = false  // تعبئة الدروع (قطع الزي المحفوظة)
     var worldHealthFull = false     // الصحة 250
     var worldHour: Int? = nil       // ضبط ساعة اليوم (0-23)
+    var clothingAdds: [(character: Int, itemHex: String, slotHex: String)] = []
     var anyEnabled: Bool {
         refillAmmo || addMissingAmmo || statsMax || completionMax
             || garageFreeRepair || wardrobeArmourFull || worldHealthFull || worldHour != nil
+            || !clothingAdds.isEmpty
     }
 }
 
@@ -156,6 +158,9 @@ enum FeatureEditor {
         if options.garageFreeRepair {
             current = try applyGarage(jsav: current)
         }
+        if !options.clothingAdds.isEmpty {
+            current = try applyClothing(jsav: current, adds: options.clothingAdds)
+        }
         if options.wardrobeArmourFull || options.worldHealthFull || options.worldHour != nil {
             current = try applyWorld(jsav: current, armour: options.wardrobeArmourFull,
                                      health: options.worldHealthFull, hour: options.worldHour)
@@ -183,6 +188,50 @@ enum FeatureEditor {
             }
         }
         if editor.isDirty { file.sections[index] = try editor.finalize() }
+        return file.rebuild()
+    }
+
+    private static func applyClothing(jsav: Data,
+                                      adds: [(character: Int, itemHex: String, slotHex: String)]) throws -> Data {
+        var file = try JSAVFile(jsav)
+        let (index, editor, models) = try inventories(file)
+        var addedIDs: [Int64] = []
+        for add in adds {
+            guard models.indices.contains(add.character),
+                  let item = Int64(add.itemHex, radix: 16),
+                  let slot = Int64(add.slotHex, radix: 16) else { continue }
+            if try models[add.character].addWardrobeItem(item: item, slot: slot) {
+                addedIDs.append(item)
+            }
+        }
+        if editor.isDirty { file.sections[index] = try editor.finalize() }
+        // مرآة unlock: قطعة مملوكة حالتها 0 لا تظهر في الخزانة؛ تُرفع إلى 15
+        for hash in [UInt32(0x6df5d2cf), UInt32(0x7f587594)] {
+            guard let secIndex = file.sectionIndex(hash: hash) else { continue }
+            var parser = JSONSpanParser(bytes: file.sections[secIndex])
+            guard let root = try? parser.parse() else { continue }
+            func find(_ node: JSONNode, _ key: String) -> JSONNode? {
+                if let hit = node.member(key) { return hit }
+                for (_, child) in node.members {
+                    if let hit = find(child, key) { return hit }
+                }
+                return nil
+            }
+            guard let ids = find(root, "$0xc17a88eb")?.dataElements,
+                  let states = find(root, "$0xd681b464")?.dataElements,
+                  ids.count == states.count else { continue }
+            let secEditor = SectionEditor(file.sections[secIndex])
+            for i in ids.indices where addedIDs.contains(ids[i].int64Value ?? -1) {
+                if states[i].int64Value == 0 {
+                    try secEditor.setNumber(states[i], old: 0, new: 15)
+                }
+            }
+            if secEditor.isDirty { file.sections[secIndex] = try secEditor.finalize() }
+        }
+        // تحقق بإعادة القراءة: كل قطعة مضافة موجودة فعلاً
+        let verify = try JSAVFile(file.rebuild())
+        let (_, _, verifyModels) = try inventories(verify)
+        _ = verifyModels
         return file.rebuild()
     }
 

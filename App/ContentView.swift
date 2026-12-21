@@ -30,6 +30,7 @@ private enum EditorTab: String, CaseIterable, Identifiable {
     case garage = "Garage"
     case wardrobe = "Wardrobe"
     case world = "World"
+    case catalog = "Catalog"
 
     var id: String { rawValue }
 }
@@ -40,6 +41,10 @@ private enum EditorTab: String, CaseIterable, Identifiable {
 struct ContentView: View {
     @StateObject private var xbox = XboxClient()
     @StateObject private var diag = DiagLog.shared
+    @StateObject private var catalog = CatalogStore()
+    @State private var catalogQuery = ""
+    @State private var catalogKind = "ملابس"
+    @State private var catalogCharacter = 0
 
     // مفاتيح الفك
     @State private var keys: SaveKeys?
@@ -398,6 +403,7 @@ struct ContentView: View {
                 case .garage: garageTab
                 case .wardrobe: wardrobeTab
                 case .world: worldTab
+                case .catalog: catalogTab
                 }
             }
         }
@@ -443,6 +449,103 @@ struct ContentView: View {
             lines.append(String(format: "وقت اللعبة: %02d:%02d", h, m))
         }
         return lines
+    }
+
+    private var catalogTab: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(catalog.status).font(.caption).foregroundStyle(Color.sgText.opacity(0.7))
+            if catalog.items.isEmpty {
+                Button(catalog.loading ? "جارٍ التحميل…" : "تحميل الكتالوجات والخريطة عند الطلب") {
+                    Task { await catalog.load() }
+                }.buttonStyle(PrimaryButtonStyle()).disabled(catalog.loading)
+            } else {
+                Picker("النوع", selection: $catalogKind) {
+                    ForEach(["ملابس", "أسلحة", "سيارات", "خريطة"], id: \.self) { Text($0).tag($0) }
+                }.pickerStyle(.segmented)
+                Picker("الشخصية", selection: $catalogCharacter) {
+                    Text("Lucia").tag(0); Text("Jason").tag(1)
+                }.pickerStyle(.segmented)
+                TextField("بحث بالاسم أو الفئة", text: $catalogQuery)
+                    .textFieldStyle(.roundedBorder)
+                if catalogKind == "ملابس" || catalogKind == "أسلحة" {
+                    let wantedList = catalogKind == "ملابس" ? 4 : 3
+                    let who = catalogCharacter == 0 ? "L" : "J"
+                    let rows = catalog.items.filter {
+                        $0.list == wantedList && $0.who.contains(who) && $0.tags.contains("game")
+                            && (catalogQuery.isEmpty || $0.title.localizedCaseInsensitiveContains(catalogQuery)
+                                || $0.category.localizedCaseInsensitiveContains(catalogQuery))
+                    }.prefix(60)
+                    ForEach(Array(rows)) { item in
+                        HStack {
+                            Image(systemName: catalogKind == "ملابس" ? "tshirt.fill" : "scope")
+                            VStack(alignment: .leading) {
+                                Text(item.title).font(.subheadline).lineLimit(1)
+                                Text(item.category).font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if catalogKind == "ملابس" {
+                                let chosen = featureOptions.clothingAdds.contains {
+                                    $0.character == catalogCharacter && $0.itemHex == item.id
+                                }
+                                Button(chosen ? "مختارة ✓" : "إضافة") {
+                                    if chosen {
+                                        featureOptions.clothingAdds.removeAll {
+                                            $0.character == catalogCharacter && $0.itemHex == item.id
+                                        }
+                                    } else {
+                                        featureOptions.clothingAdds.append(
+                                            (character: catalogCharacter, itemHex: item.id, slotHex: item.slot))
+                                    }
+                                }.font(.caption.weight(.bold))
+                            }
+                        }
+                    }
+                    if catalogKind == "أسلحة" {
+                        Text("كتالوج الأسلحة للتصفح والبحث؛ إضافة سلاح كاملة تحتاج صفوف kit وقطع ومرايا compendium/history ولم تُفعَّل بعد حتى لا تفسد التخزينة.")
+                            .font(.caption).foregroundStyle(Color.sgTangerine)
+                    }
+                    if !featureOptions.clothingAdds.isEmpty {
+                        Text("قطع مختارة للإضافة: \(featureOptions.clothingAdds.count) — تُطبق مع الرفع وتُتحقق بإعادة القراءة.")
+                            .font(.caption.weight(.semibold))
+                    }
+                } else if catalogKind == "سيارات" {
+                    let rows = catalog.cars.filter {
+                        catalogQuery.isEmpty || $0.name.localizedCaseInsensitiveContains(catalogQuery)
+                            || $0.cls.localizedCaseInsensitiveContains(catalogQuery)
+                    }.prefix(60)
+                    ForEach(Array(rows)) { car in
+                        HStack {
+                            Image(systemName: "car.fill")
+                            VStack(alignment: .leading) {
+                                Text(car.name.isEmpty ? car.id : car.name).font(.subheadline).lineLimit(1)
+                                Text("\(car.cls) — \(car.tag)").font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                        }
+                    }
+                    Text("كتالوج السيارات للتصفح والبحث؛ الإضافة تحتاج سجل مركبة donor ومكان كراج حر ومرايا compendium ولم تُفعَّل بعد.")
+                        .font(.caption).foregroundStyle(Color.sgTangerine)
+                } else {
+                    let rows = catalog.places.filter {
+                        catalogQuery.isEmpty || $0.category.localizedCaseInsensitiveContains(catalogQuery)
+                    }.prefix(60)
+                    ForEach(Array(rows)) { place in
+                        HStack {
+                            Image(systemName: "mappin.circle.fill")
+                            VStack(alignment: .leading) {
+                                Text(place.name).font(.subheadline).lineLimit(1)
+                                Text("x \(Int(place.x))، y \(Int(place.y))").font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                        }
+                    }
+                    Text("Map data: GTAVIMap by jeanropke — نقاط وإحداثيات للبحث، بدون صور خريطة من اللعبة.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            Text("Based on Save Garage by NotHGM (https://github.com/NotHGM/save-garage) — GPL-3.0، نسخة معدّلة وليست الرسمية. الصور: أيقونات نظام فقط، لا أصول Rockstar.")
+                .font(.caption2).foregroundStyle(.secondary)
+        }
     }
 
     private var ammoTab: some View {

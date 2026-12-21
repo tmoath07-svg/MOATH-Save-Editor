@@ -366,8 +366,8 @@ final class XboxClient: ObservableObject {
             stage: "auth-xsts",
             urlString: "https://xsts.auth.xboxlive.com/xsts/authorize",
             body: body,
-            extraHeaders: [:],
-            signWithAuthorization: nil
+            extraHeaders: ["x-xbl-contract-version": "1"],
+            signWithAuthorization: ""
         )
         if !(200..<300).contains(result.status) {
             if let json = parseObject(result.data),
@@ -413,9 +413,9 @@ final class XboxClient: ObservableObject {
             "TokenType": "JWT",
             "Properties": [
                 "AuthMethod": "ProofOfPossession",
-                "Id": UUID().uuidString.lowercased(),
+                "Id": "{\(UUID().uuidString.lowercased())}",
                 "DeviceType": "Win32",
-                "SerialNumber": UUID().uuidString.lowercased(),
+                "SerialNumber": "{\(UUID().uuidString.lowercased())}",
                 "Version": "0.0.0",
                 "ProofKey": try proofKeyJWK(key)
             ]
@@ -450,8 +450,8 @@ final class XboxClient: ObservableObject {
             stage: "auth-user-token",
             urlString: "https://user.auth.xboxlive.com/user/authenticate",
             body: body,
-            extraHeaders: [:],
-            signWithAuthorization: nil
+            extraHeaders: ["x-xbl-contract-version": "1"],
+            signWithAuthorization: ""
         )
         try requireSuccess(stage: "auth-user-token", result: result)
         guard let json = parseObject(result.data),
@@ -584,7 +584,7 @@ final class XboxClient: ObservableObject {
                     continue
                 }
                 if !(200..<300).contains(result.status) {
-                    let names = headers.keys.sorted().joined(separator: ",")
+                    let names = (headers.keys + (signWithAuthorization != nil ? ["Signature"] : [])).sorted().joined(separator: ",")
                     let bodyText = String(data: result.data.prefix(300), encoding: .utf8) ?? ""
                     let clean = bodyText.replacingOccurrences(of: "[A-Za-z0-9+/=_-]{40,}", with: "<redacted>", options: .regularExpression)
                     log.log(stage, "فشل HTTP \(result.status) ترويسات:[\(names)] signed=\(signWithAuthorization != nil) body:\(clean)")
@@ -924,6 +924,11 @@ final class XboxClient: ObservableObject {
                     continue
                 }
                 let displayName = (blob["displayName"] as? String) ?? fileName
+                // حاوية Player بيانات لاعب لا تخزينة قابلة للتعديل (ليست ASAV)
+                if displayName == "Player" || fileName.hasPrefix("Player,") {
+                    log.log("list", "استُبعدت حاوية Player (بيانات لاعب، ليست تخزينة)")
+                    continue
+                }
                 let etag = (blob["etag"] as? String).flatMap { $0.isEmpty ? nil : $0 }
                 containers.append(SaveContainer(
                     id: fileName,
