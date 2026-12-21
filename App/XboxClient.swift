@@ -13,6 +13,10 @@ struct XboxSession: Sendable {
     let gamertag: String
     let xstsToken: String
     var identitySummary: String = "unknown"
+    /// وصل TitleToken فعلياً (SISU ناجح أو مسار منفصل). هذا وحده
+    /// بوابة الرفع؛ غياب dty من DisplayClaims لا يمنع تجربة lock،
+    /// لأن claims المعروضة لا تعكس بالضرورة هوية الجهاز داخل التوكن.
+    var hasTitleToken: Bool = false
 }
 
 struct SaveContainer: Identifiable, Sendable {
@@ -425,7 +429,7 @@ final class XboxClient: ObservableObject {
         let gamertag = (first["gtg"] as? String) ?? ""
         let summary = claimsSummary(claims)
         log.log("auth-xsts", "تم الحصول على جلسة XSTS؛ \(summary)")
-        return XboxSession(uhs: uhs, xuid: xuid, gamertag: gamertag, xstsToken: token, identitySummary: "fallback titleToken=\(titleToken != nil) \(summary)")
+        return XboxSession(uhs: uhs, xuid: xuid, gamertag: gamertag, xstsToken: token, identitySummary: "fallback titleToken=\(titleToken != nil) \(summary)", hasTitleToken: titleToken != nil)
     }
 
 
@@ -466,13 +470,70 @@ final class XboxClient: ObservableObject {
             throw XboxError.message("رد SISU ناقص (لا AuthorizationToken أو مطالبات)")
         }
         let summary = claimsSummary(claims)
-        let hasTitle = json["TitleToken"] != nil
-        let hasUser = json["UserToken"] != nil
+        // استخراج التوكنات كنصوص: كل منها قاموس فيه Token (وDeviceToken
+        // قد يأتي نصاً). وجود TitleToken بنص غير فارغ هو بوابة الرفع.
+        func tokenString(_ value: Any?) -> String? {
+            if let s = value as? String, !s.isEmpty { return s }
+            if let dict = value as? [String: Any],
+               let s = dict["Token"] as? String, !s.isEmpty { return s }
+            return nil
+        }
+        let titleTokenString = tokenString(json["TitleToken"])
+        let userTokenString = tokenString(json["UserToken"])
+        let deviceTokenString = tokenString(json["DeviceToken"]) ?? deviceToken
+        let hasTitle = titleTokenString != nil
+        let hasUser = userTokenString != nil
         let titleSummary = ((json["TitleToken"] as? [String: Any])?["DisplayClaims"] as? [String: Any]).map(claimsSummary) ?? "none"
         log.log("auth-sisu", "نجح SISU؛ topKeys=[\(json.keys.sorted().joined(separator: ","))] hasTitleToken=\(hasTitle) hasUserToken=\(hasUser) authClaims{\(summary)} titleClaims{\(titleSummary)}")
+        // مقارنة اختيارية: XSTS إضافي من User+Title+Device لمعرفة هل
+        // تظهر claims جهاز (dty) هناك. لا يحجب الجلسة ولا الرفع؛
+        // AuthorizationToken من SISU هو توكن XSTS نفسه (xal:
+        // authorization_token: XSTSToken) ويُستخدم في ترويسة
+        // Authorization بصيغة XBL3.0 x=<uhs>;<token> لطلبات titlestorage.
+        if let userTokenString, let titleTokenString {
+            do {
+                let compare = try await fetchXSTSClaimsSummary(
+                    userToken: userTokenString,
+                    titleToken: titleTokenString,
+                    deviceToken: deviceTokenString
+                )
+                log.log("auth-xsts-compare", "XSTS من User+Title+Device: \(compare)")
+            } catch {
+                log.log("auth-xsts-compare", "تعذّرت المقارنة (لا تحجب الرفع): \((error as? LocalizedError)?.errorDescription ?? "\(error)")")
+            }
+        }
         return XboxSession(uhs: uhs, xuid: xuid,
                            gamertag: (first["gtg"] as? String) ?? "", xstsToken: token,
-                           identitySummary: "sisu titleToken=\(hasTitle) auth{\(summary)} title{\(titleSummary)}")
+                           identitySummary: "sisu titleToken=\(hasTitle) auth{\(summary)} title{\(titleSummary)}",
+                           hasTitleToken: hasTitle)
+    }
+
+    /// XSTS إضافي للمقارنة فقط (User+Title+Device): يعيد ملخص claims
+    /// آمناً للسجل، ولا يُستخدم توكنه ولا يحجب الرفع عند فشله.
+    private func fetchXSTSClaimsSummary(userToken: String, titleToken: String, deviceToken: String) async throws -> String {
+        let body: [String: Any] = [
+            "RelyingParty": "http://xboxlive.com",
+            "TokenType": "JWT",
+            "Properties": [
+                "SandboxId": "RETAIL",
+                "UserTokens": [userToken],
+                "TitleToken": titleToken,
+                "DeviceToken": deviceToken
+            ]
+        ]
+        let result = try await postJSON(
+            stage: "auth-xsts-compare",
+            urlString: "https://xsts.auth.xboxlive.com/xsts/authorize",
+            body: body,
+            extraHeaders: ["x-xbl-contract-version": "1"],
+            signWithAuthorization: ""
+        )
+        try requireSuccess(stage: "auth-xsts-compare", result: result)
+        guard let json = parseObject(result.data),
+              let claims = json["DisplayClaims"] as? [String: Any] else {
+            throw XboxError.message("رد XSTS المقارن ناقص")
+        }
+        return claimsSummary(claims)
     }
 
     /// تدفق SISU الكامل كما تنفذه مكتبات XAL: DeviceToken ثم
@@ -1413,12 +1474,14 @@ final class XboxClient: ObservableObject {
             throw XboxError.message("لا توجد ملفات معدلة للرفع")
         }
         let session = try requireSession()
-        // لا رفع بهوية ناقصة: لازم TitleToken وجهاز Win32 في claims.
-        guard session.identitySummary.contains("titleToken=true"),
-              session.identitySummary.contains("dty=Win32") else {
-            log.log("upload", "مُنع الرفع: هوية الجلسة ناقصة (\(session.identitySummary))؛ سجّل خروج ودخول لتدفق SISU الكامل")
-            throw XboxError.message("هوية تسجيل الدخول ناقصة (لا TitleToken أو الجهاز ليس Win32)، سجّل الخروج ثم الدخول من جديد قبل الرفع")
+        // بوابة الرفع: غياب TitleToken فعلاً فقط. غياب dty من
+        // DisplayClaims لا يمنع تجربة lock بهوية SISU الناجحة،
+        // فالـclaims المعروضة قد لا تحمل هوية الجهاز أصلاً.
+        guard session.hasTitleToken else {
+            log.log("upload", "مُنع الرفع: لا TitleToken في الجلسة (\(session.identitySummary))؛ سجّل خروج ودخول لتدفق SISU الكامل")
+            throw XboxError.message("هوية تسجيل الدخول ناقصة (لا TitleToken)، سجّل الخروج ثم الدخول من جديد قبل الرفع")
         }
+        log.log("upload", "هوية فيها TitleToken؛ تجربة lock فعلياً بترويسة Authorization: XBL3.0 x=<uhs>;<AuthorizationToken/XSTS> (\(session.identitySummary))")
         busy = true
         defer { busy = false }
         do {
