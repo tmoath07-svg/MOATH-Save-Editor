@@ -17,81 +17,37 @@ jobs:
             $p = Get-AppxPackage $n
             if ($p) { $p | Format-List Name, Version, Status, PackageFamilyName | Out-String } else { "$n NOT installed" }
           }
-          $w = Get-Command winget -ErrorAction SilentlyContinue
-          if ($w) { "winget found: $($w.Source)"; winget --version } else { 'winget NOT found' }
-      - name: Install winget from official Microsoft release if missing
+      - name: Enable winget by re-registering DesktopAppInstaller
         if: always()
         shell: pwsh
         continue-on-error: true
-        timeout-minutes: 10
+        timeout-minutes: 5
         run: |
           $env:Path = "$env:LOCALAPPDATA\Microsoft\WindowsApps;$env:Path"
           if (Get-Command winget -ErrorAction SilentlyContinue) { 'winget already present'; winget --version; exit 0 }
           $existing = Get-AppxPackage Microsoft.DesktopAppInstaller
           if ($existing) {
-            $existing | Format-List Name, Version, Status, PackageFamilyName | Out-String
             try { Add-AppxPackage -RegisterByFamilyName -MainPackage $existing.PackageFamilyName -ErrorAction Stop; 're-registered DesktopAppInstaller' } catch { "register failed: $($_.Exception.Message)" }
-            if (Get-Command winget -ErrorAction SilentlyContinue) { winget --version; exit 0 }
-          }
-          $headers = @{ 'User-Agent' = 'Mozilla/5.0' }
-          $rel = Invoke-RestMethod -Uri 'https://api.github.com/repos/microsoft/winget-cli/releases/latest' -Headers $headers
-          "winget-cli latest release: $($rel.tag_name)"
-          $bundle = $rel.assets | Where-Object { $_.name -like '*.msixbundle' } | Select-Object -First 1
-          $deps = $rel.assets | Where-Object { $_.name -like '*Dependencies*.zip' } | Select-Object -First 1
-          "bundle asset: $($bundle.name)"
-          "deps asset: $($deps.name)"
-          New-Item -ItemType Directory -Force -Path "$env:TEMP\winget" | Out-Null
-          Invoke-WebRequest -Uri $bundle.browser_download_url -OutFile "$env:TEMP\winget\appinstaller.msixbundle" -Headers $headers
-          Invoke-WebRequest -Uri $deps.browser_download_url -OutFile "$env:TEMP\winget\deps.zip" -Headers $headers
-          Expand-Archive -Path "$env:TEMP\winget\deps.zip" -DestinationPath "$env:TEMP\winget\deps" -Force
-          $depFiles = Get-ChildItem -Recurse "$env:TEMP\winget\deps" -Include *.appx, *.msix
-          $depFiles | ForEach-Object { "dep file: $($_.FullName)" }
-          $depFiles | Where-Object { $_.FullName -match 'arm64' } | ForEach-Object {
-            try { Add-AppxPackage -Path $_.FullName -ErrorAction Stop; "installed dep: $($_.Name)" } catch { "dep failed: $($_.Name): $($_.Exception.Message)" }
-          }
-          try { Add-AppxPackage -Path "$env:TEMP\winget\appinstaller.msixbundle" -ErrorAction Stop; 'DesktopAppInstaller bundle installed' } catch { "bundle install failed: $($_.Exception.Message)" }
-          Get-AppxPackage Microsoft.DesktopAppInstaller | Format-List Name, Version, Status, PackageFamilyName | Out-String
+          } else { 'Microsoft.DesktopAppInstaller NOT installed' }
           $env:Path = "$env:LOCALAPPDATA\Microsoft\WindowsApps;$env:Path"
-          $w = Get-Command winget -ErrorAction SilentlyContinue
-          if ($w) { "winget found: $($w.Source)"; winget --version } else { 'winget STILL NOT found after install attempt' }
-      - name: Try installing Xbox app via winget (msstore source)
+          if (Get-Command winget -ErrorAction SilentlyContinue) { winget --version } else { 'winget STILL NOT found' }
+      - name: Install Xbox app and Gaming Services via winget (msstore)
         if: always()
         shell: pwsh
         continue-on-error: true
-        timeout-minutes: 10
+        timeout-minutes: 15
         run: |
           $env:Path = "$env:LOCALAPPDATA\Microsoft\WindowsApps;$env:Path"
           if (-not (Get-Command winget -ErrorAction SilentlyContinue)) { 'winget unavailable, skipping'; exit 0 }
-          winget --version
           winget install --id 9MV0B5HZVK9Z --source msstore --accept-package-agreements --accept-source-agreements --disable-interactivity
-          "winget install exit code: $LASTEXITCODE"
-          $p = Get-AppxPackage Microsoft.GamingApp
-          if ($p) { $p | Format-List Name, Version, Status, PackageFamilyName | Out-String } else { 'Microsoft.GamingApp NOT installed' }
-      - name: Try installing Gaming Services via winget
-        if: always()
-        shell: pwsh
-        continue-on-error: true
-        timeout-minutes: 10
-        run: |
-          $env:Path = "$env:LOCALAPPDATA\Microsoft\WindowsApps;$env:Path"
-          if (-not (Get-Command winget -ErrorAction SilentlyContinue)) { 'winget unavailable, skipping'; exit 0 }
+          "Xbox app install exit code: $LASTEXITCODE"
           winget install --id 9MWPM2CQNLHN --source msstore --accept-package-agreements --accept-source-agreements --disable-interactivity
-          "winget install exit code: $LASTEXITCODE"
-          $p = Get-AppxPackage Microsoft.GamingServices
-          if ($p) { $p | Format-List Name, Version, Status, PackageFamilyName | Out-String } else { 'Microsoft.GamingServices NOT installed' }
-          Get-Service GamingServices, GamingServicesNet -ErrorAction SilentlyContinue | Format-Table Name, Status | Out-String
-      - name: Verify packages and broker prerequisites
-        if: always()
-        shell: pwsh
-        continue-on-error: true
-        run: |
-          foreach ($n in 'Microsoft.WindowsStore','Microsoft.DesktopAppInstaller','Microsoft.GamingApp','Microsoft.GamingServices','Microsoft.XboxIdentityProvider') {
+          "Gaming Services install exit code: $LASTEXITCODE"
+          foreach ($n in 'Microsoft.GamingApp','Microsoft.GamingServices') {
             $p = Get-AppxPackage $n
-            if ($p) { $p | Format-List Name, Version, Status, PackageFamilyName, InstallLocation | Out-String } else { "$n NOT installed" }
+            if ($p) { $p | Format-List Name, Version, Status, PackageFamilyName | Out-String } else { "$n NOT installed" }
           }
           Get-Service GamingServices, GamingServicesNet -ErrorAction SilentlyContinue | Format-Table Name, Status | Out-String
-          $cmd = Get-Command Invoke-CommandInDesktopPackage -ErrorAction SilentlyContinue
-          if ($cmd) { $cmd | Format-List Name, Source | Out-String } else { 'Invoke-CommandInDesktopPackage NOT available' }
       - name: Identity probe inside GamingApp package (no account, no token)
         if: always()
         shell: pwsh
@@ -120,7 +76,21 @@ jobs:
             if (-not $done) { return [pscustomobject]@{ Timeout = $true; Result = $null } }
             return [pscustomobject]@{ Timeout = $false; Result = $op.GetResults() }
           }
-          try { Log ('whoami: ' + (whoami)); Log ('SESSIONNAME=[' + $env:SESSIONNAME + ']') } catch { Log ('whoami failed: ' + (Describe-Error $_.Exception)) }
+          function Report-User($label, $u) {
+            if ($null -eq $u) { Log ($label + ': NULL user'); return }
+            Log ($label + ': user object type=' + $u.GetType().FullName)
+            foreach ($prop in 'State','IsSignedIn','XuidStr','Gamertag','AgeGroup') {
+              $p = $u.GetType().GetProperty($prop)
+              if ($p) {
+                try {
+                  $v = $p.GetValue($u, $null)
+                  if ($prop -eq 'State' -or $prop -eq 'IsSignedIn' -or $prop -eq 'AgeGroup') { Log ('  ' + $prop + '=' + $v) }
+                  else { Log ('  ' + $prop + ' present: ' + (-not [string]::IsNullOrEmpty([string]$v))) }
+                } catch { Log ('  ' + $prop + ' read failed: ' + (Describe-Error $_.Exception)) }
+              }
+            }
+          }
+          try { Log ('whoami: ' + (whoami)); Log ('SESSIONNAME=[' + $env:SESSIONNAME + ']'); Log ('LOCALAPPDATA=' + $env:LOCALAPPDATA) } catch { Log ('whoami failed: ' + (Describe-Error $_.Exception)) }
           try { Add-Type -AssemblyName System.Runtime.WindowsRuntime; Log 'System.Runtime.WindowsRuntime loaded' } catch { Log ('runtime load failed: ' + (Describe-Error $_.Exception)) }
           try {
             $pkgType = Get-WinRTType 'Windows.ApplicationModel.Package' 'Windows'
@@ -135,61 +105,93 @@ jobs:
             Log ('XboxAuthManager type loaded: ' + ($null -ne $managerType))
             Log ('XboxAuthInitializationArgs type loaded: ' + ($null -ne $initType))
             Log ('Identity.User type loaded: ' + ($null -ne $userType))
-            if ($managerType) { Log ('XboxAuthManager methods: ' + (($managerType.GetMethods() | ForEach-Object { $_.Name } | Sort-Object -Unique) -join ', ')) }
+            if ($managerType) {
+              Log ('manager assembly: ' + $managerType.Assembly.Location)
+              Log ('XboxAuthManager methods: ' + (($managerType.GetMethods() | ForEach-Object { $_.Name } | Sort-Object -Unique) -join ', '))
+              foreach ($sig in ($managerType.GetMethods() | Where-Object { $_.Name -match 'AddUser|TryAdd|GetDeviceUser|SignIn|Device|Code' })) { Log ('  manager signature: ' + $sig.ToString()) }
+            }
             if ($userType) {
               Log ('Identity.User methods: ' + (($userType.GetMethods() | ForEach-Object { $_.Name } | Sort-Object -Unique) -join ', '))
               Log ('Identity.User properties: ' + (($userType.GetProperties() | ForEach-Object { $_.Name } | Sort-Object -Unique) -join ', '))
+              foreach ($sig in ($userType.GetMethods() | Where-Object { $_.Name -match 'GetToken|GetMsaTicket|ResolveUserIssue' })) { Log ('  user signature: ' + $sig.ToString()) }
             }
           } catch { Log ('GamePlatform identity type load failed: ' + (Describe-Error $_.Exception)) }
           try {
+            if ($managerType -and $managerType.Assembly.Location) {
+              $dir = [IO.Path]::GetDirectoryName($managerType.Assembly.Location)
+              Log ('assembly directory exists: ' + (Test-Path $dir) + ' path=' + $dir)
+              Set-Location $dir
+              Log ('working directory set to assembly directory')
+            }
+          } catch { Log ('set working directory failed: ' + (Describe-Error $_.Exception)) }
+          try {
+            $pkgRoot = Join-Path $env:LOCALAPPDATA 'Packages\Microsoft.GamingApp_8wekyb3d8bbwe'
+            Log ('package data root exists: ' + (Test-Path $pkgRoot) + ' path=' + $pkgRoot)
+            foreach ($sub in 'LocalState','RoamingState','TempState','Settings','LocalCache') {
+              $p = Join-Path $pkgRoot $sub
+              Log ('  ' + $sub + ' exists: ' + (Test-Path $p))
+              if (-not (Test-Path $p)) { New-Item -ItemType Directory -Force -Path $p | Out-Null; Log ('  ' + $sub + ' created') }
+            }
+          } catch { Log ('package data directory check failed: ' + (Describe-Error $_.Exception)) }
+          try {
             $winUserType = Get-WinRTType 'Windows.System.User' 'Windows'
-            $findAll = $winUserType.GetMethods() | Where-Object { $_.Name -eq 'FindAllAsync' -and $_.GetParameters().Count -eq 0 } | Select-Object -First 1
-            $op = $findAll.Invoke($null, @())
-            $r = Await-Op $op 15000
-            if ($r.Timeout) { Log 'Windows.System.User.FindAllAsync: TIMEOUT' }
-            else {
-              $users = @($r.Result)
-              Log ('Windows.System.User count: ' + $users.Count)
-              foreach ($u in $users) { Log ('  user AuthenticationStatus=' + $u.AuthenticationStatus + ' Type=' + $u.Type) }
+            Log ('Windows.System.User type loaded: ' + ($null -ne $winUserType))
+            if ($winUserType) {
+              foreach ($sig in ($winUserType.GetMethods() | Where-Object { $_.Name -eq 'FindAllAsync' })) { Log ('  FindAllAsync signature: ' + $sig.ToString()) }
+              $findAll = $winUserType.GetMethods() | Where-Object { $_.Name -eq 'FindAllAsync' -and $_.GetParameters().Count -eq 0 } | Select-Object -First 1
+              if ($findAll) {
+                $op = $findAll.Invoke($null, @())
+                $r = Await-Op $op 15000
+                if ($r.Timeout) { Log 'Windows.System.User.FindAllAsync: TIMEOUT' }
+                else {
+                  $users = @($r.Result)
+                  Log ('Windows.System.User count: ' + $users.Count)
+                  foreach ($u in $users) { Log ('  user AuthenticationStatus=' + $u.AuthenticationStatus + ' Type=' + $u.Type) }
+                }
+              } else { Log 'Windows.System.User.FindAllAsync() parameterless overload NOT found via reflection' }
             }
           } catch { Log ('Windows.System.User probe failed: ' + (Describe-Error $_.Exception)) }
+          $manager = $null
           try {
             if ($managerType -and $initType) {
+              Log 'stage: creating XboxAuthInitializationArgs (title/SCID as in Save Garage public broker)'
               $init = [Activator]::CreateInstance($initType, [object[]]@('000000004424da1f', [uint32]704208617))
+              Log 'stage: init args created'
+              Log 'stage: creating XboxAuthManager'
               $manager = [Activator]::CreateInstance($managerType, [object[]]@($init))
-              Log 'XboxAuthManager created (title/SCID as in Save Garage public broker)'
+              Log 'stage: XboxAuthManager created'
+            } else { Log 'manager creation skipped: identity types unavailable' }
+          } catch { Log ('manager creation failed: ' + (Describe-Error $_.Exception)) }
+          if ($manager) {
+            try {
+              Log 'stage: calling TryAddDefaultUserSilentlyAsync'
               $op = $manager.TryAddDefaultUserSilentlyAsync()
               $r = Await-Op $op 30000
               if ($r.Timeout) { Log 'TryAddDefaultUserSilentlyAsync: TIMEOUT after 30s - silent session did not complete' }
-              elseif ($null -eq $r.Result) { Log 'TryAddDefaultUserSilentlyAsync: returned NULL user - no signed-in Xbox session, interactive sign-in required' }
-              else {
-                $u = $r.Result
-                Log ('TryAddDefaultUserSilentlyAsync: returned user object type=' + $u.GetType().FullName)
-                foreach ($prop in 'IsSignedIn','XuidStr','Gamertag','AgeGroup','Privileges') {
-                  $p = $u.GetType().GetProperty($prop)
-                  if ($p) {
-                    $v = $p.GetValue($u, $null)
-                    if ($prop -eq 'IsSignedIn') { Log ('  IsSignedIn=' + $v) }
-                    else { Log ('  ' + $prop + ' present: ' + (-not [string]::IsNullOrEmpty([string]$v))) }
-                  }
-                }
-              }
-            } else { Log 'silent user probe skipped: identity types unavailable' }
-          } catch { Log ('TryAddDefaultUserSilentlyAsync failed: ' + (Describe-Error $_.Exception)); Log 'interpretation: no silent Xbox session available; sign-in would be required' }
+              else { Report-User 'TryAddDefaultUserSilentlyAsync' $r.Result }
+            } catch { Log ('TryAddDefaultUserSilentlyAsync failed: ' + (Describe-Error $_.Exception)); Log 'interpretation: no silent Xbox session available; sign-in would be required' }
+            try {
+              Log 'stage: calling GetDeviceUserAsync'
+              $op = $manager.GetDeviceUserAsync()
+              $r = Await-Op $op 30000
+              if ($r.Timeout) { Log 'GetDeviceUserAsync: TIMEOUT after 30s' }
+              else { Report-User 'GetDeviceUserAsync' $r.Result }
+            } catch { Log ('GetDeviceUserAsync failed: ' + (Describe-Error $_.Exception)) }
+          }
           try {
             $wacm = Get-WinRTType 'Windows.Security.Authentication.Web.Core.WebAuthenticationCoreManager' 'Windows'
             if ($wacm) { Log ('WebAuthenticationCoreManager methods: ' + (($wacm.GetMethods() | ForEach-Object { $_.Name } | Sort-Object -Unique) -join ', ')) }
             $asp = Get-WinRTType 'Windows.UI.ApplicationSettings.AccountsSettingsPane' 'Windows'
             if ($asp) { Log ('AccountsSettingsPane methods: ' + (($asp.GetMethods() | ForEach-Object { $_.Name } | Sort-Object -Unique) -join ', ')) }
           } catch { Log ('web auth reflection failed: ' + (Describe-Error $_.Exception)) }
-          Log 'note: no token was requested and no credentials were entered'
+          Log 'note: no token was requested, no interactive sign-in was started, and no credentials were entered'
           Log 'DONE'
           [Environment]::Exit(0)
           '@
           Set-Content -Path 'C:\Users\Public\identity-probe.ps1' -Value $inner -Encoding ASCII
           Invoke-CommandInDesktopPackage -PackageFamilyName $pkg.PackageFamilyName -AppId 'Microsoft.Xbox.App' -Command 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe' -Args '-NoProfile -ExecutionPolicy Bypass -File C:\Users\Public\identity-probe.ps1'
           'identity probe launched inside package, waiting for output...'
-          $deadline = (Get-Date).AddSeconds(120)
+          $deadline = (Get-Date).AddSeconds(150)
           while ((Get-Date) -lt $deadline) {
             if ((Test-Path 'C:\Users\Public\identity-probe.txt') -and ((Get-Content 'C:\Users\Public\identity-probe.txt' -Raw) -match 'DONE')) { break }
             Start-Sleep -Seconds 2
@@ -204,20 +206,11 @@ jobs:
         continue-on-error: true
         run: |
           Get-CimInstance Win32_OperatingSystem | Format-List Caption, Version, OSArchitecture | Out-String
-          foreach ($n in 'Microsoft.WindowsStore','Microsoft.GamingApp','Microsoft.GamingServices') {
+          foreach ($n in 'Microsoft.WindowsStore','Microsoft.GamingApp','Microsoft.GamingServices','Microsoft.XboxIdentityProvider') {
             $p = Get-AppxPackage $n
             if ($p) { $p | Format-List Name, Version, Status, PackageFamilyName | Out-String } else { "$n NOT installed" }
           }
           $w = Get-Command winget -ErrorAction SilentlyContinue
           if ($w) { "winget found: $($w.Source)"; winget --version } else { 'winget NOT found' }
-      - name: Verify on server
-        if: always()
-        shell: pwsh
-        continue-on-error: true
-        run: |
-          foreach ($n in 'Microsoft.WindowsStore','Microsoft.GamingApp','Microsoft.GamingServices','Microsoft.XboxIdentityProvider') {
-            $p = Get-AppxPackage $n
-            if ($p) { $p | Format-List Name, Version, Status, PackageFamilyName | Out-String } else { "$n NOT installed" }
-          }
           $cmd = Get-Command Invoke-CommandInDesktopPackage -ErrorAction SilentlyContinue
           if ($cmd) { 'Invoke-CommandInDesktopPackage available' } else { 'Invoke-CommandInDesktopPackage NOT available' }
