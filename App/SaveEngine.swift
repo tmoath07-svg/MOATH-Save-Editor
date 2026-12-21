@@ -40,7 +40,7 @@ struct MoneyState: Sendable {
     var savingsCapacity: Int
 }
 
-private func fail(_ text: String) -> SaveEngineError { .message(text) }
+func fail(_ text: String) -> SaveEngineError { .message(text) }
 
 // MARK: - أدوات بايتات
 
@@ -103,7 +103,7 @@ private func joaatSigned<S: Sequence>(_ bytes: S, seed: UInt32) -> UInt32 where 
 }
 
 /// joaat اسم (بايتات غير موقعة، بذرة 0): معرّفات الأصناف والـslots.
-private func joaatName(_ name: String) -> UInt32 {
+func joaatName(_ name: String) -> UInt32 {
     var hash: UInt32 = 0
     for byte in name.utf8 {
         hash = hash &+ UInt32(byte)
@@ -750,7 +750,7 @@ enum SaveEngine {
 
 // MARK: - محلل JSON مع تتبع مواضع التوكنات (للكتابة الموضعية دون إعادة تسلسل)
 
-private indirect enum JSONNode {
+indirect enum JSONNode {
     case object([(String, JSONNode)], Range<Int>)
     case array([JSONNode], Range<Int>)
     case string(String, Range<Int>)
@@ -806,9 +806,30 @@ private indirect enum JSONNode {
         }
         return nil
     }
+
+    var doubleValue: Double? {
+        guard case .number(let token, _) = self else { return nil }
+        return Double(token)
+    }
+
+    var boolValue: Bool? {
+        guard case .bool(let value, _) = self else { return nil }
+        return value
+    }
+
+    var members: [(String, JSONNode)] {
+        guard case .object(let members, _) = self else { return [] }
+        return members
+    }
+
+    func path(_ keys: [String]) -> JSONNode? {
+        var node: JSONNode? = self
+        for key in keys { node = node?.member(key) }
+        return node
+    }
 }
 
-private struct JSONSpanParser {
+struct JSONSpanParser {
     let bytes: [UInt8]
     var pos = 0
 
@@ -981,7 +1002,7 @@ private struct JSONSpanParser {
 
 /// تجميع تعديلات نصية على قسم واحد: استبدال توكنات أرقام (مع تحقق القديم)
 /// وإلحاقات قبل ']'، تُطبق من الأكبر موضعاً للأصغر حتى لا تتحرك المواضع.
-private final class SectionEditor {
+final class SectionEditor {
     let original: [UInt8]
     private var replacements: [(Range<Int>, [UInt8])] = []
     private var appends: [Int: (empty: Bool, values: [String])] = [:] // موضع ']' -> قيم
@@ -996,6 +1017,23 @@ private final class SectionEditor {
         }
         if old == new { return }
         replacements.append((node.range, Array(String(new).utf8)))
+    }
+
+    /// استبدال توكن رقم بقيمة عشرية بصيغة اللعبة (6 خانات).
+    func setDouble(_ node: JSONNode, old: Double, new: Double) throws {
+        guard let current = node.doubleValue, abs(current - old) <= max(1e-6, abs(old) * 1e-6) else {
+            throw fail("التحقق من التوكن القديم فشل (متوقع \(old))")
+        }
+        if abs(old - new) <= 1e-9 { return }
+        replacements.append((node.range, Array(String(format: "%.6f", new).utf8)))
+    }
+
+    func setBool(_ node: JSONNode, old: Bool, new: Bool) throws {
+        guard node.boolValue == old else {
+            throw fail("التحقق من التوكن القديم فشل (متوقع \(old))")
+        }
+        if old == new { return }
+        replacements.append((node.range, Array((new ? "true" : "false").utf8)))
     }
 
     func appendValue(arrayNode: JSONNode, value: String) throws {
@@ -1034,7 +1072,7 @@ private final class SectionEditor {
 
 // MARK: - بنية JSAV
 
-private struct JSAVFile {
+struct JSAVFile {
     var head: [UInt8]                 // حتى أول قسم (يشمل الفهرس)
     var entries: [[UInt32]]           // [hash, ?, ?, offset, size] لكل قسم بترتيب الملف
     var sections: [[UInt8]]
@@ -1110,7 +1148,7 @@ private struct JSAVFile {
 
 // MARK: - MoneyEditor: الفلوس داخل JSAV
 
-private enum MoneyConst {
+enum MoneyConst {
     static let sectionInventory: UInt32 = 0xd3f59a5e
     static let sectionStats: UInt32 = 0x0635cbd9
     static let sectionLedger: UInt32 = 0x6296c122
@@ -1155,7 +1193,7 @@ private enum MoneyConst {
     static let sublists = ["$0x6ebbccb1", "$0xc500ddf4", "$0x9098d12e", "$0x1085013f"]
 }
 
-private struct BoxInfo {
+struct BoxInfo {
     let boxItem: Int64
     let boxRow: Int
     let moneyRows: [Int]
@@ -1166,7 +1204,7 @@ private struct BoxInfo {
     let duplicate: Bool  // صندوق معروف مكرر بعد الأول
 }
 
-private struct AccountInfo {
+struct AccountInfo {
     let rootRow: Int
     let boxes: [BoxInfo]
     let total: Int
@@ -1176,7 +1214,7 @@ private struct AccountInfo {
 }
 
 /// نموذج مخزون شخصية واحدة: المصفوفات المتوازية + التتبع بالأبناء عبر ParentGuids.
-private final class InventoryModel {
+final class InventoryModel {
     let editor: SectionEditor
     private var arrayNodes: [String: JSONNode] = [:]
     var guid: [Int64] = []
@@ -1185,6 +1223,8 @@ private final class InventoryModel {
     var slot: [Int64] = []
     var qty: [Int64] = []
     private var qtyNodes: [JSONNode?] = []
+    var flag: [Bool] = []
+    private var flagNodes: [JSONNode?] = []
     var parents: [Int64] = []
     private var used: Set<Int64> = []
 
@@ -1214,7 +1254,9 @@ private final class InventoryModel {
         let qtyElements = try column(main, MoneyConst.kQty)
         qty = try values(qtyElements, MoneyConst.kQty)
         qtyNodes = qtyElements.map { Optional($0) }
-        _ = try column(main, MoneyConst.kFlag)
+        let flagElements = try column(main, MoneyConst.kFlag)
+        flag = flagElements.map { $0.boolValue ?? false }
+        flagNodes = flagElements.map { Optional($0) }
         _ = try column(invNode, MoneyConst.kItems, required: false)
         parents = try values(column(invNode, MoneyConst.kParents, required: false), MoneyConst.kParents)
         let count = guid.count
@@ -1311,6 +1353,21 @@ private final class InventoryModel {
         qty[row] = newValue
     }
 
+    func setFlag(row: Int, newValue: Bool) throws {
+        guard row < flagNodes.count, let node = flagNodes[row] else {
+            throw fail("لا توكن علم للصف \(row)")
+        }
+        try editor.setBool(node, old: flag[row], new: newValue)
+        flag[row] = newValue
+    }
+
+    /// Guid الأب لصف (عبر ParentGuidIndices -> ParentGuids)، أو nil.
+    func parentGuid(ofRow row: Int) -> Int64? {
+        let index = Int(parent[row])
+        guard parents.indices.contains(index) else { return nil }
+        return parents[index]
+    }
+
     /// فهرس Guid في ParentGuids، يُلحق عند الحاجة.
     func parentIndex(ofGuid guidValue: Int64) throws -> Int {
         if let index = parents.firstIndex(of: guidValue) { return index }
@@ -1359,6 +1416,8 @@ private final class InventoryModel {
         slot.append(slotValue)
         qty.append(qtyValue)
         qtyNodes.append(nil)
+        flag.append(false)
+        flagNodes.append(nil)
         return newGuid
     }
 }

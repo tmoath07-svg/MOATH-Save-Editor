@@ -56,6 +56,8 @@ struct ContentView: View {
     @State private var jsav: Data?
     @State private var originalMoney: MoneyState?
     @State private var targetMoney: MoneyState?
+    @State private var featureOptions = FeatureOptions()
+    @State private var featureState: FeatureState?
 
     // حالة الواجهة
     @State private var selectedTab: EditorTab = .money
@@ -356,31 +358,145 @@ struct ContentView: View {
                     .environment(\.layoutDirection, .leftToRight)
                 }
 
-                if selectedTab == .money {
-                    moneyTab
-                } else {
-                    comingSoonCard(tab: selectedTab)
+                switch selectedTab {
+                case .money: moneyTab
+                case .ammoGuns: ammoTab
+                case .stats: statsTab
+                case .completion: completionTab
+                case .garage: garageTab
+                case .wardrobe: wardrobeTab
+                case .world: worldTab
                 }
             }
         }
     }
 
-    private func comingSoonCard(tab: EditorTab) -> some View {
-        VStack(spacing: 8) {
-            Image(systemName: "hammer.fill")
-                .font(.title2)
-                .foregroundStyle(Color.sgTangerine)
-            Text(tab.rawValue)
-                .font(.headline)
-                .environment(\.layoutDirection, .leftToRight)
-            Text("قادم في تحديث قريب — هذا التبويب غير مفعّل بعد")
-                .font(.subheadline)
-                .foregroundStyle(Color.sgText.opacity(0.75))
-                .multilineTextAlignment(.center)
+    private func featureToggle(_ title: String, _ subtitle: String,
+                               _ binding: Binding<Bool>) -> some View {
+        Toggle(isOn: binding) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.subheadline.weight(.semibold))
+                Text(subtitle).font(.caption).foregroundStyle(Color.sgText.opacity(0.65))
+            }
         }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 24)
+        .disabled(busy)
+        .padding(12)
         .background(Color.sgBackground, in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private func featureInfo(_ lines: [String]) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(lines, id: \.self) { line in
+                Text(line).font(.footnote).foregroundStyle(Color.sgText.opacity(0.8))
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .background(Color.sgBackground, in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private var ammoTab: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if let state = featureState, !state.ammoSummary.isEmpty {
+                featureInfo(state.ammoSummary.enumerated().map {
+                    "\($0.offset == 0 ? "Lucia" : "Jason"): \($0.element)"
+                })
+            }
+            featureToggle("تعبئة الذخيرة للحد الكامل",
+                          "كل أنواع الذخيرة القياسية اللي تحملها الشخصيتان",
+                          $featureOptions.refillAmmo)
+            featureToggle("إضافة الذخيرة الناقصة",
+                          "إضافة الأنواع القياسية غير الموجودة بحمولة كاملة",
+                          $featureOptions.addMissingAmmo)
+            Text("إضافة أسلحة جديدة غير مفعّلة: تحتاج كتالوج الأسلحة الكامل وبناء صفوفها، ولسه ما نُقل بأمان.")
+                .font(.caption).foregroundStyle(Color.sgText.opacity(0.6))
+        }
+    }
+
+    private var statsTab: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if let state = featureState, !state.statsSummary.isEmpty {
+                featureInfo(state.statsSummary)
+            }
+            featureToggle("رفع الإحصائيات المختارة",
+                          "القتلات 10,000 — إصابات الرأس 5,000 — الوفيات والقبض 0 — سرقة السيارات 1,000",
+                          $featureOptions.statsMax)
+        }
+    }
+
+    private var completionTab: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if let pct = featureState?.completionPercent {
+                featureInfo(["نسبة الإكمال الحالية: \(String(format: "%.2f", pct))%"])
+            }
+            featureToggle("إكمال العدّادات للحد الأقصى",
+                          "مهام جانبية، عصابات، خزنات، سباقات، تحديات وغيرها + نسب الفئات 100%",
+                          $featureOptions.completionMax)
+            Text("تنبيه: اللعبة قد تعيد حساب بعض العدّادات من سجلاتها عند الحفظ التالي، فبعض النسب قد ترجع.")
+                .font(.caption).foregroundStyle(Color.sgTangerine)
+        }
+    }
+
+    private var garageTab: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if let state = featureState {
+                featureInfo(["سيارات في القائمة: \(state.vehicleCount)",
+                             "مجموع تكاليف الإصلاح الحالية: \(state.repairTotal.formatted())"])
+            }
+            featureToggle("إصلاح مجاني لكل السيارات",
+                          "تصفير تكلفة إصلاح كل سيارة في القائمة",
+                          $featureOptions.garageFreeRepair)
+            Text("إضافة سيارات جديدة للكراج غير مفعّلة: تحتاج سجلات مركبات كاملة وكتالوج 334 سيارة، ونقلها الخاطئ قد يفسد التخزينة.")
+                .font(.caption).foregroundStyle(Color.sgText.opacity(0.6))
+        }
+    }
+
+    private var wardrobeTab: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if let state = featureState {
+                var lines = ["قطع ملابس في الخزانة: \(state.wardrobeCount)"]
+                if let armour = state.armour, let mx = state.armourMax {
+                    lines.append("الدروع: \(Int(armour))/\(Int(mx))")
+                }
+                featureInfo(lines)
+            }
+            featureToggle("تعبئة الدروع للحد الأقصى",
+                          "كل قطع دروع الأزياء المحفوظة للشخصيتين",
+                          $featureOptions.wardrobeArmourFull)
+            Text("إضافة/لبس قطع جديدة غير مفعّلة: تحتاج كتالوج 4,873 قطعة وسجلات الأزياء، ولسه ما نُقلت بأمان.")
+                .font(.caption).foregroundStyle(Color.sgText.opacity(0.6))
+        }
+    }
+
+    private var worldTab: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if let state = featureState {
+                var lines: [String] = []
+                if let health = state.health { lines.append("الصحة الحالية: \(Int(health))") }
+                if let h = state.clockHour, let m = state.clockMinute {
+                    lines.append(String(format: "وقت اللعبة: %02d:%02d", h, m))
+                }
+                if !lines.isEmpty { featureInfo(lines) }
+            }
+            featureToggle("صحة كاملة (250)", "صحة الشخصية اللي حُفظت بها اللعبة",
+                          $featureOptions.worldHealthFull)
+            HStack {
+                Text("ضبط الساعة").font(.subheadline.weight(.semibold))
+                Spacer()
+                Picker("الساعة", selection: Binding(
+                    get: { featureOptions.worldHour ?? -1 },
+                    set: { featureOptions.worldHour = $0 < 0 ? nil : $0 })) {
+                    Text("بدون تغيير").tag(-1)
+                    ForEach(0..<24, id: \.self) { h in
+                        Text(String(format: "%02d:00", h)).tag(h)
+                    }
+                }
+                .pickerStyle(.menu)
+                .disabled(busy)
+            }
+            .padding(12)
+            .background(Color.sgBackground, in: RoundedRectangle(cornerRadius: 12))
+        }
     }
 
     @ViewBuilder
@@ -771,6 +887,8 @@ struct ContentView: View {
         let money = try MoneyEditor.scan(jsav: decoded)
         originalMoney = money
         targetMoney = money
+        featureState = FeatureEditor.scan(jsav: decoded)
+        featureOptions = FeatureOptions()
         diag.log("Decode", "تم فك «Save Game Data» (\(asav.count) بايت) وقراءة الأموال.")
     }
 
@@ -787,7 +905,11 @@ struct ContentView: View {
         workingText = "جارٍ تطبيق التعديلات وإعادة تشفير التخزينة…"
         defer { working = false; workingText = "" }
         do {
-            let modifiedJSAV = try MoneyEditor.apply(jsav: jsav, target: target)
+            var modifiedJSAV = try MoneyEditor.apply(jsav: jsav, target: target)
+            if featureOptions.anyEnabled {
+                modifiedJSAV = try FeatureEditor.apply(jsav: modifiedJSAV, options: featureOptions)
+                diag.log("Features", "طُبقت تعديلات التبويبات المفعّلة.")
+            }
             let modifiedASAV = try SaveEngine.encodeASAV(jsav: modifiedJSAV,
                                                      template: originalASAV,
                                                      keys: keys)
@@ -807,6 +929,8 @@ struct ContentView: View {
             successText = "تم الرفع بنجاح! افتح اللعبة على الإكس بوكس وستصلك التخزينة المعدلة."
             // القيم المرفوعة تصبح هي «الحالية» الآن.
             originalMoney = target
+            featureState = FeatureEditor.scan(jsav: modifiedJSAV)
+            featureOptions = FeatureOptions()
             self.jsav = modifiedJSAV
             self.originalASAV = modifiedASAV
         } catch {
@@ -848,6 +972,8 @@ struct ContentView: View {
         jsav = nil
         originalMoney = nil
         targetMoney = nil
+        featureState = nil
+        featureOptions = FeatureOptions()
         successText = nil
         infoText = nil
     }

@@ -28,7 +28,23 @@ struct DownloadedSave: Sendable {
 
 enum XboxError: Error, LocalizedError {
     case http(stage: String, status: Int, code: String?)
+    case network(stage: String, code: Int)
     case message(String)
+
+    /// أخطاء شبكة عابرة تستحق إعادة المحاولة بدل إنهاء العملية.
+    var isTransientNetwork: Bool {
+        guard case .network(_, let code) = self else { return false }
+        return [
+            NSURLErrorNetworkConnectionLost,   // -1005
+            NSURLErrorTimedOut,                // -1001
+            NSURLErrorNotConnectedToInternet,  // -1009
+            NSURLErrorCannotConnectToHost,     // -1004
+            NSURLErrorCannotFindHost,          // -1003
+            NSURLErrorDNSLookupFailed,         // -1006
+            NSURLErrorSecureConnectionFailed,  // -1200
+            NSURLErrorResourceUnavailable      // -1008
+        ].contains(code)
+    }
 
     var errorDescription: String? {
         switch self {
@@ -50,6 +66,8 @@ enum XboxError: Error, LocalizedError {
                 break
             }
             return text
+        case .network(let stage, let code):
+            return "خطأ شبكة في \(stage) (رمز \(code))، تحقق من الاتصال وحاول من جديد"
         case .message(let text):
             return text
         }
@@ -128,9 +146,10 @@ final class XboxClient: ObservableObject {
 
     init() {
         let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 60
+        config.timeoutIntervalForRequest = 30
         config.timeoutIntervalForResource = 600
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.waitsForConnectivity = true
         urlSession = URLSession(configuration: config)
     }
 
@@ -247,19 +266,38 @@ final class XboxClient: ObservableObject {
         statusText = "افتح رابط التحقق وأدخل الرمز المعروض"
         log.log("auth-device-code", "بانتظار موافقة المستخدم (مهلة \(expiresIn) ثانية)")
 
+        var attempt = 0
+        var consecutiveNetworkFailures = 0
         while Date() < deadline {
             try Task.checkCancellation()
-            try await Task.sleep(nanoseconds: UInt64(interval) * 1_000_000_000)
-            let poll = try await postForm(
-                stage: "auth-poll",
-                urlString: "https://login.live.com/oauth20_token.srf",
-                fields: [
-                    ("client_id", clientID),
-                    ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
-                    ("device_code", deviceCode)
-                ]
-            )
+            // انتظار الفاصل الذي حدده الخادم، مع backoff عند فشل شبكة عابر
+            // (مثلاً رجوع المستخدم من المتصفح بعد إدخال الرمز وانقطاع -1005).
+            let backoff = min(30, interval * (1 << min(consecutiveNetworkFailures, 3)))
+            try await Task.sleep(nanoseconds: UInt64(backoff) * 1_000_000_000)
+            attempt += 1
+            let poll: HTTPResult
+            do {
+                poll = try await postForm(
+                    stage: "auth-poll",
+                    urlString: "https://login.live.com/oauth20_token.srf",
+                    fields: [
+                        ("client_id", clientID),
+                        ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
+                        ("device_code", deviceCode)
+                    ]
+                )
+            } catch let error as XboxError where error.isTransientNetwork {
+                consecutiveNetworkFailures += 1
+                log.log("auth-poll", "محاولة \(attempt): انقطاع شبكة عابر (\(error.errorDescription ?? ""))، إعادة المحاولة تلقائياً (\(consecutiveNetworkFailures))")
+                statusText = "انقطع الاتصال لحظة، نعيد المحاولة تلقائياً… أدخل الرمز إن لم تفعل بعد"
+                continue
+            }
+            consecutiveNetworkFailures = 0
             guard let pollJSON = parseObject(poll.data) else {
+                if poll.status >= 500 || poll.status == 429 {
+                    log.log("auth-poll", "محاولة \(attempt): رد غير مفهوم HTTP \(poll.status)، إعادة المحاولة")
+                    continue
+                }
                 throw XboxError.http(stage: "auth-poll", status: poll.status, code: nil)
             }
             if let accessToken = pollJSON["access_token"] as? String, !accessToken.isEmpty {
@@ -270,6 +308,7 @@ final class XboxClient: ObservableObject {
             let errorCode = (pollJSON["error"] as? String) ?? ""
             switch errorCode {
             case "authorization_pending":
+                statusText = "افتح رابط التحقق وأدخل الرمز المعروض"
                 continue
             case "slow_down":
                 interval += 5
@@ -282,6 +321,10 @@ final class XboxClient: ObservableObject {
             case "bad_verification_code":
                 throw XboxError.message("رمز التحقق غير صحيح")
             default:
+                if poll.status >= 500 || poll.status == 429 {
+                    log.log("auth-poll", "محاولة \(attempt): خطأ خادم HTTP \(poll.status) (\(errorCode))، إعادة المحاولة")
+                    continue
+                }
                 throw XboxError.http(
                     stage: "auth-poll",
                     status: poll.status,
@@ -560,7 +603,7 @@ final class XboxClient: ObservableObject {
                 throw CancellationError()
             }
             log.log(stage, "\(method) \(url.path) → خطأ شبكة (\(nsError.domain) \(nsError.code))")
-            throw XboxError.message("خطأ شبكة في \(stage) (رمز \(nsError.code))، تحقق من الاتصال وحاول من جديد")
+            throw XboxError.network(stage: stage, code: nsError.code)
         }
         let elapsedMS = Int(Date().timeIntervalSince(started) * 1000)
         guard let http = response as? HTTPURLResponse else {
