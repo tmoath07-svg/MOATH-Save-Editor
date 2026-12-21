@@ -24,10 +24,3 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.moath.saveditor
         PRODUCT_NAME: "MOATH Save Editor"
         SWIFT_EMIT_LOC_STRINGS: "YES"
-    preBuildScripts:
-      - name: Surface compile errors
-        script: |
-          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
-          ERRORS=$(xcrun swiftc -typecheck -sdk "$SDK" -target arm64-apple-ios17.0 "$SRCROOT"/App/*.swift 2>&1 | grep -E "error:" | head -40)
-          if [ -n "$ERRORS" ]; then echo "$ERRORS" | while IFS= read -r line; do echo "::error::$line"; done; echo "$ERRORS"; exit 1; fi
-          exit 0
