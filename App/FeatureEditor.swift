@@ -12,11 +12,12 @@ struct FeatureOptions {
     var garageFreeRepair = false    // تصفير تكاليف إصلاح السيارات
     var wardrobeArmourFull = false  // تعبئة الدروع (قطع الزي المحفوظة)
     var worldHealthFull = false     // الصحة 250
+    var worldHealthValue: Double? = nil
     var worldHour: Int? = nil       // ضبط ساعة اليوم (0-23)
     var clothingAdds: [(character: Int, itemHex: String, slotHex: String)] = []
     var anyEnabled: Bool {
         refillAmmo || addMissingAmmo || statsMax || completionMax
-            || garageFreeRepair || wardrobeArmourFull || worldHealthFull || worldHour != nil
+            || garageFreeRepair || wardrobeArmourFull || worldHealthFull || worldHealthValue != nil || worldHour != nil
             || !clothingAdds.isEmpty
     }
 }
@@ -161,9 +162,9 @@ enum FeatureEditor {
         if !options.clothingAdds.isEmpty {
             current = try applyClothing(jsav: current, adds: options.clothingAdds)
         }
-        if options.wardrobeArmourFull || options.worldHealthFull || options.worldHour != nil {
+        if options.wardrobeArmourFull || options.worldHealthFull || options.worldHealthValue != nil || options.worldHour != nil {
             current = try applyWorld(jsav: current, armour: options.wardrobeArmourFull,
-                                     health: options.worldHealthFull, hour: options.worldHour)
+                                     health: options.worldHealthFull, healthValue: options.worldHealthValue, hour: options.worldHour)
         }
         return current
     }
@@ -278,13 +279,13 @@ enum FeatureEditor {
         return file.rebuild()
     }
 
-    private static func applyWorld(jsav: Data, armour: Bool, health: Bool, hour: Int?) throws -> Data {
+    private static func applyWorld(jsav: Data, armour: Bool, health: Bool, healthValue: Double? = nil, hour: Int?) throws -> Data {
         var file = try JSAVFile(jsav)
-        if health {
+        if health || healthValue != nil {
             let (index, root, editor) = try sectionRoot(file, hash: 0xe528fe31)
             guard let node = root.path(["$0x7a47cb05", "$0xe528fe31", "$0x0834e1d0"]),
                   let old = node.doubleValue else { throw fail("لا قيمة صحة في التخزينة") }
-            try editor.setDouble(node, old: old, new: 250)
+            try editor.setDouble(node, old: old, new: min(250, max(0, healthValue ?? 250)))
             if editor.isDirty { file.sections[index] = try editor.finalize() }
         }
         if armour {

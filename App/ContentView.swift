@@ -25,15 +25,49 @@ private extension Color {
 
 private enum EditorTab: String, CaseIterable, Identifiable {
     case money = "Money"
-    case ammoGuns = "Ammo/Guns"
+    case guns = "Guns and ammo"
+    case consumables = "Consumables"
+    case wardrobe = "Wardrobe and gear"
+    case npcSwap = "NPC swap"
+    case body = "Body sliders"
+    case garage = "Garage"
     case stats = "Stats"
     case completion = "Completion"
-    case garage = "Garage"
-    case wardrobe = "Wardrobe"
+    case missions = "Missions"
     case world = "World"
-    case catalog = "Catalog"
-
+    case teleport = "Teleport"
+    case allStats = "All stats"
+    case saveData = "Save data"
+    case trophies = "Trophies"
+    case fix = "Fix a problem"
     var id: String { rawValue }
+    var icon: String {
+        switch self {
+        case .money: return "banknote.fill"
+        case .guns: return "scope"
+        case .consumables: return "cross.case.fill"
+        case .wardrobe: return "tshirt.fill"
+        case .npcSwap: return "person.2.fill"
+        case .body: return "figure.stand"
+        case .garage: return "car.fill"
+        case .stats: return "chart.bar.fill"
+        case .completion: return "checkmark.seal.fill"
+        case .missions: return "flag.fill"
+        case .world: return "globe.americas.fill"
+        case .teleport: return "mappin.and.ellipse"
+        case .allStats: return "list.bullet.rectangle.fill"
+        case .saveData: return "externaldrive.fill"
+        case .trophies: return "trophy.fill"
+        case .fix: return "wrench.and.screwdriver.fill"
+        }
+    }
+    var badge: String {
+        switch self {
+        case .money, .guns, .wardrobe, .garage, .stats, .completion, .missions, .world, .body: return "مفعّل"
+        case .consumables, .allStats, .saveData, .fix: return "بيانات/أدوات"
+        case .npcSwap, .teleport, .trophies: return "تجريبي"
+        }
+    }
 }
 
 // MARK: - الشاشة الرئيسية
@@ -46,6 +80,11 @@ struct ContentView: View {
     @State private var catalogQuery = ""
     @State private var catalogKind = "ملابس"
     @State private var catalogCharacter = 0
+    @State private var catalogCategory = "الكل"
+    @State private var catalogVisible = 40
+    @State private var selectedCarID: String?
+    @State private var selectedPlaceID: String?
+    @State private var healthSlider = 250.0
 
     // مفاتيح الفك
     @State private var keys: SaveKeys?
@@ -377,6 +416,31 @@ struct ContentView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(12)
                 .background(Color.sgBackground, in: RoundedRectangle(cornerRadius: 12))
+                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
+                    ForEach(EditorTab.allCases) { tab in
+                        Button { selectedTab = tab } label: {
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack {
+                                    Image(systemName: tab.icon).foregroundStyle(Color.sgTangerine)
+                                    Spacer()
+                                    Text(tab.badge).font(.caption2.weight(.bold))
+                                        .padding(.horizontal, 7).padding(.vertical, 3)
+                                        .background(Color.sgBackground, in: Capsule())
+                                }
+                                Text(tab.rawValue).font(.subheadline.weight(.bold))
+                                    .multilineTextAlignment(.leading)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(12)
+                            .background(selectedTab == tab ? Color.sgMagenta.opacity(0.22) : Color.sgBackground,
+                                        in: RoundedRectangle(cornerRadius: 14))
+                            .overlay(RoundedRectangle(cornerRadius: 14)
+                                .stroke(selectedTab == tab ? Color.sgMagenta : Color.white.opacity(0.08), lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .environment(\.layoutDirection, .leftToRight)
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         ForEach(EditorTab.allCases) { tab in
@@ -399,13 +463,21 @@ struct ContentView: View {
 
                 switch selectedTab {
                 case .money: moneyTab
-                case .ammoGuns: ammoTab
+                case .guns: gunsTab
+                case .consumables: consumablesTab
+                case .wardrobe: wardrobeTab
+                case .npcSwap: npcTab
+                case .body: bodyTab
+                case .garage: garageTab
                 case .stats: statsTab
                 case .completion: completionTab
-                case .garage: garageTab
-                case .wardrobe: wardrobeTab
+                case .missions: missionsTab
                 case .world: worldTab
-                case .catalog: catalogTab
+                case .teleport: teleportTab
+                case .allStats: allStatsTab
+                case .saveData: saveDataTab
+                case .trophies: trophiesTab
+                case .fix: fixTab
                 }
             }
         }
@@ -453,100 +525,288 @@ struct ContentView: View {
         return lines
     }
 
-    private var catalogTab: some View {
-        VStack(alignment: .leading, spacing: 12) {
+    // MARK: كتالوجات البطاقات
+
+    private func swatch(_ seed: String) -> Color {
+        let palette: [Color] = [.sgMagenta, .sgCoral, .sgTangerine, .sgCash, .sgLucia, .sgJason, .blue, .teal]
+        let value = seed.unicodeScalars.reduce(0) { ($0 &* 31) &+ Int($1.value) }
+        return palette[abs(value) % palette.count]
+    }
+
+    private func catalogHeader(kind: String) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
             Text(catalog.status).font(.caption).foregroundStyle(Color.sgText.opacity(0.7))
             if catalog.items.isEmpty {
-                Button(catalog.loading ? "جارٍ التحميل…" : "تحميل الكتالوجات والخريطة عند الطلب") {
+                Button(catalog.loading ? "جارٍ التحميل…" : "تحميل الكتالوجات عند الطلب") {
                     Task { await catalog.load() }
                 }.buttonStyle(PrimaryButtonStyle()).disabled(catalog.loading)
             } else {
-                Picker("النوع", selection: $catalogKind) {
-                    ForEach(["ملابس", "أسلحة", "سيارات", "خريطة"], id: \.self) { Text($0).tag($0) }
-                }.pickerStyle(.segmented)
                 Picker("الشخصية", selection: $catalogCharacter) {
                     Text("Lucia").tag(0); Text("Jason").tag(1)
                 }.pickerStyle(.segmented)
-                TextField("بحث بالاسم أو الفئة", text: $catalogQuery)
-                    .textFieldStyle(.roundedBorder)
-                if catalogKind == "ملابس" || catalogKind == "أسلحة" {
-                    let wantedList = catalogKind == "ملابس" ? 4 : 3
-                    let who = catalogCharacter == 0 ? "L" : "J"
-                    let rows = catalog.items.filter {
-                        $0.list == wantedList && $0.who.contains(who) && $0.tags.contains("game")
-                            && (catalogQuery.isEmpty || $0.title.localizedCaseInsensitiveContains(catalogQuery)
-                                || $0.category.localizedCaseInsensitiveContains(catalogQuery))
-                    }.prefix(60)
-                    ForEach(Array(rows)) { item in
-                        HStack {
-                            Image(systemName: catalogKind == "ملابس" ? "tshirt.fill" : "scope")
-                            VStack(alignment: .leading) {
-                                Text(item.title).font(.subheadline).lineLimit(1)
-                                Text(item.category).font(.caption).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            if catalogKind == "ملابس" {
-                                let chosen = featureOptions.clothingAdds.contains {
-                                    $0.character == catalogCharacter && $0.itemHex == item.id
-                                }
-                                Button(chosen ? "مختارة ✓" : "إضافة") {
-                                    if chosen {
-                                        featureOptions.clothingAdds.removeAll {
-                                            $0.character == catalogCharacter && $0.itemHex == item.id
-                                        }
-                                    } else {
-                                        featureOptions.clothingAdds.append(
-                                            (character: catalogCharacter, itemHex: item.id, slotHex: item.slot))
-                                    }
-                                }.font(.caption.weight(.bold))
-                            }
-                        }
+                HStack {
+                    Image(systemName: "magnifyingglass")
+                    TextField("بحث شامل بالاسم أو الفئة", text: $catalogQuery)
+                        .textFieldStyle(.plain)
+                }
+                .padding(11)
+                .background(Color.sgBackground, in: RoundedRectangle(cornerRadius: 12))
+                Text(kind).font(.caption.weight(.bold)).foregroundStyle(Color.sgTangerine)
+            }
+        }
+    }
+
+    private func categoryChips(_ categories: [(String, Int)]) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(categories, id: \.0) { name, count in
+                    Button("\(name) (\(count))") {
+                        catalogCategory = name; catalogVisible = 40
                     }
-                    if catalogKind == "أسلحة" {
-                        Text("كتالوج الأسلحة للتصفح والبحث؛ إضافة سلاح كاملة تحتاج صفوف kit وقطع ومرايا compendium/history ولم تُفعَّل بعد حتى لا تفسد التخزينة.")
-                            .font(.caption).foregroundStyle(Color.sgTangerine)
-                    }
-                    if !featureOptions.clothingAdds.isEmpty {
-                        Text("قطع مختارة للإضافة: \(featureOptions.clothingAdds.count) — تُطبق مع الرفع وتُتحقق بإعادة القراءة.")
-                            .font(.caption.weight(.semibold))
-                    }
-                } else if catalogKind == "سيارات" {
-                    let rows = catalog.cars.filter {
-                        catalogQuery.isEmpty || $0.name.localizedCaseInsensitiveContains(catalogQuery)
-                            || $0.cls.localizedCaseInsensitiveContains(catalogQuery)
-                    }.prefix(60)
-                    ForEach(Array(rows)) { car in
-                        HStack {
-                            Image(systemName: "car.fill")
-                            VStack(alignment: .leading) {
-                                Text(car.name.isEmpty ? car.id : car.name).font(.subheadline).lineLimit(1)
-                                Text("\(car.cls) — \(car.tag)").font(.caption).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                        }
-                    }
-                    Text("كتالوج السيارات للتصفح والبحث؛ الإضافة تحتاج سجل مركبة donor ومكان كراج حر ومرايا compendium ولم تُفعَّل بعد.")
-                        .font(.caption).foregroundStyle(Color.sgTangerine)
-                } else {
-                    let rows = catalog.places.filter {
-                        catalogQuery.isEmpty || $0.category.localizedCaseInsensitiveContains(catalogQuery)
-                    }.prefix(60)
-                    ForEach(Array(rows)) { place in
-                        HStack {
-                            Image(systemName: "mappin.circle.fill")
-                            VStack(alignment: .leading) {
-                                Text(place.name).font(.subheadline).lineLimit(1)
-                                Text("x \(Int(place.x))، y \(Int(place.y))").font(.caption).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                        }
-                    }
-                    Text("Map data: GTAVIMap by jeanropke — نقاط وإحداثيات للبحث، بدون صور خريطة من اللعبة.")
-                        .font(.caption).foregroundStyle(.secondary)
+                    .font(.caption.weight(catalogCategory == name ? .bold : .regular))
+                    .padding(.horizontal, 11).padding(.vertical, 7)
+                    .foregroundStyle(catalogCategory == name ? .white : Color.sgText.opacity(0.8))
+                    .background(catalogCategory == name ? Color.sgMagenta : Color.sgBackground, in: Capsule())
                 }
             }
-            Text("Based on Save Garage by NotHGM (https://github.com/NotHGM/save-garage) — GPL-3.0، نسخة معدّلة وليست الرسمية. الصور: أيقونات نظام فقط، لا أصول Rockstar.")
+        }
+    }
+
+    private func itemGrid(list: Int, icon: String, selectable: Bool) -> some View {
+        let who = catalogCharacter == 0 ? "L" : "J"
+        let all = catalog.items.filter {
+            $0.list == list && ($0.who.isEmpty || $0.who.contains(who)) && $0.tags.contains("game")
+        }
+        let cats = Dictionary(grouping: all, by: \.category).map { ($0.key, $0.value.count) }
+            .sorted { $0.1 > $1.1 }
+        let rows = all.filter {
+            (catalogCategory == "الكل" || $0.category == catalogCategory)
+                && (catalogQuery.isEmpty || $0.title.localizedCaseInsensitiveContains(catalogQuery)
+                    || $0.category.localizedCaseInsensitiveContains(catalogQuery))
+        }
+        return VStack(alignment: .leading, spacing: 12) {
+            categoryChips([("الكل", all.count)] + cats)
+            Text("النتائج: \(rows.count) — مختار للإضافة: \(featureOptions.clothingAdds.count)")
+                .font(.caption.weight(.semibold))
+            if selectable {
+                HStack {
+                    Button("Add all الظاهرة") {
+                        for item in rows.prefix(catalogVisible) where !featureOptions.clothingAdds.contains(where: {
+                            $0.character == catalogCharacter && $0.itemHex == item.id
+                        }) {
+                            featureOptions.clothingAdds.append((character: catalogCharacter, itemHex: item.id, slotHex: item.slot))
+                        }
+                    }.buttonStyle(SecondaryButtonStyle())
+                    Button("Clear") { featureOptions.clothingAdds.removeAll() }
+                        .buttonStyle(SecondaryButtonStyle())
+                }
+            }
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
+                ForEach(Array(rows.prefix(catalogVisible))) { item in
+                    let chosen = featureOptions.clothingAdds.contains {
+                        $0.character == catalogCharacter && $0.itemHex == item.id
+                    }
+                    Button {
+                        guard selectable else { return }
+                        if chosen {
+                            featureOptions.clothingAdds.removeAll {
+                                $0.character == catalogCharacter && $0.itemHex == item.id
+                            }
+                        } else {
+                            featureOptions.clothingAdds.append(
+                                (character: catalogCharacter, itemHex: item.id, slotHex: item.slot))
+                        }
+                    } label: {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack {
+                                ZStack {
+                                    RoundedRectangle(cornerRadius: 12).fill(swatch(item.id).opacity(0.25))
+                                    Image(systemName: icon).font(.title2).foregroundStyle(swatch(item.id))
+                                }.frame(height: 64)
+                                Image(systemName: chosen ? "checkmark.square.fill" : "square")
+                                    .foregroundStyle(chosen ? Color.sgCash : Color.sgText.opacity(0.5))
+                            }
+                            HStack(spacing: 4) {
+                                ForEach(0..<3, id: \.self) { i in
+                                    Circle().fill(swatch(item.id + "\(i)")).frame(width: 12, height: 12)
+                                }
+                                Spacer()
+                                Text(selectable ? (chosen ? "مختارة" : "إضافة فعلية") : "تصفح")
+                                    .font(.caption2.weight(.bold))
+                            }
+                            Text(item.title).font(.subheadline.weight(.semibold))
+                                .lineLimit(2).multilineTextAlignment(.leading)
+                            Text(item.category).font(.caption).foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(11)
+                        .background(Color.sgBackground, in: RoundedRectangle(cornerRadius: 14))
+                        .overlay(RoundedRectangle(cornerRadius: 14)
+                            .stroke(chosen ? Color.sgCash : Color.white.opacity(0.08), lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            if rows.count > catalogVisible {
+                Button("Show more (\(rows.count - catalogVisible))") { catalogVisible += 40 }
+                    .buttonStyle(SecondaryButtonStyle())
+            }
+            Text("أيقونات وعينات ألوان مولّدة محلياً؛ لا صور أو أصول Rockstar. البيانات: Save Garage GPL-3.0.")
                 .font(.caption2).foregroundStyle(.secondary)
+        }
+    }
+
+    private var gunsTab: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            ammoTab
+            catalogHeader(kind: "أسلحة — اختيار بصري وبحث")
+            if !catalog.items.isEmpty { itemGrid(list: 3, icon: "scope", selectable: false) }
+            Text("إضافة سلاح جديد غير مفعّلة بأمان: تحتاج صفوف kit وقطع ومرايا compendium وOwnedWeaponsHistory؛ النقل الناقص قد يفسد التخزينة. الذخيرة أعلاه مفعّلة فعلياً.")
+                .font(.caption).foregroundStyle(Color.sgTangerine)
+        }
+    }
+
+    private var consumablesTab: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            catalogHeader(kind: "Gear / Consumables")
+            if !catalog.items.isEmpty { itemGrid(list: 1, icon: "cross.case.fill", selectable: false) }
+            Text("الكتالوج يعرض معدات list 1 للبحث والاختيار البصري. تعديل كميات المستهلكات غير مفعّل: لا خريطة موثقة آمنة لأسماء عناصر المستهلكات وحدودها ومراياها في محركنا الحالي، فلا نكتب قيماً تخمينية.")
+                .font(.caption).foregroundStyle(Color.sgTangerine)
+        }
+    }
+
+    private var npcTab: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
+                ForEach([(0, "Lucia", Color.sgLucia), (1, "Jason", Color.sgJason)], id: \.0) { idx, name, color in
+                    Button { catalogCharacter = idx } label: {
+                        VStack(spacing: 10) {
+                            ZStack {
+                                Circle().fill(color.opacity(0.25)).frame(width: 84, height: 84)
+                                Image(systemName: "person.fill").font(.largeTitle).foregroundStyle(color)
+                            }
+                            Text(name).font(.headline)
+                            Text(catalogCharacter == idx ? "مختارة للكتالوجات" : "Select")
+                                .font(.caption.weight(.bold))
+                        }
+                        .frame(maxWidth: .infinity).padding(14)
+                        .background(Color.sgBackground, in: RoundedRectangle(cornerRadius: 16))
+                        .overlay(RoundedRectangle(cornerRadius: 16)
+                            .stroke(catalogCharacter == idx ? color : Color.white.opacity(0.08), lineWidth: 1))
+                    }.buttonStyle(.plain)
+                }
+            }
+            Text("تبديل نموذج NPC نفسه غير مفعّل: لا خريطة موثقة آمنة لمعرّفات النماذج ومرايا الشخصية/الأزياء/الصوت في محركنا؛ الاختيار هنا يحدد الشخصية للملابس والكتالوجات فعلياً.")
+                .font(.caption).foregroundStyle(Color.sgTangerine)
+        }
+    }
+
+    private var bodyTab: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if let state = featureState, !worldLines(state).isEmpty { featureInfo(worldLines(state)) }
+            Text("الصحة المستهدفة: \(Int(healthSlider)) / 250").font(.subheadline.weight(.semibold))
+            Slider(value: $healthSlider, in: 0...250, step: 5) {
+                Text("الصحة")
+            } onEditingChanged: { editing in
+                if !editing { featureOptions.worldHealthValue = healthSlider }
+            }
+            Button("تطبيق قيمة الصحة مع التصدير/الرفع") {
+                featureOptions.worldHealthValue = healthSlider
+                infoText = "ستُكتب الصحة \(Int(healthSlider)) عند تجهيز الحزمة أو تجربة الرفع."
+            }.buttonStyle(PrimaryButtonStyle())
+            featureToggle("تعبئة الدروع للحد الأقصى", "دروع الأزياء المحفوظة", $featureOptions.wardrobeArmourFull)
+            Text("منزلقات شكل الجسم غير مفعّلة: لا إزاحات/حدود موثقة آمنة لقيم morph في محركنا الحالي.")
+                .font(.caption).foregroundStyle(Color.sgTangerine)
+        }
+    }
+
+    private var missionsTab: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            featureInfo(FeatureEditor.completionCounters.map { "\($0.label): حتى \($0.max)" })
+            featureToggle("إكمال عدّادات المهام والأنشطة", "المهام الجانبية والعصابات والخزنات والسباقات والتحديات وغيرها", $featureOptions.completionMax)
+            Text("فتح/إنهاء مهمة قصة بعينها غير مفعّل: يحتاج خريطة عقد مهام ومرايا تقدم موثقة؛ العدّادات أعلاه مفعّلة فعلياً وقد تعيد اللعبة حساب بعضها.")
+                .font(.caption).foregroundStyle(Color.sgTangerine)
+        }
+    }
+
+    private var teleportTab: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            catalogHeader(kind: "نقاط الخريطة — اختيار بصري")
+            if !catalog.places.isEmpty {
+                let rows = catalog.places.filter {
+                    catalogQuery.isEmpty || $0.category.localizedCaseInsensitiveContains(catalogQuery)
+                        || $0.name.localizedCaseInsensitiveContains(catalogQuery)
+                }
+                Text("النقاط: \(rows.count)").font(.caption.weight(.semibold))
+                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
+                    ForEach(Array(rows.prefix(catalogVisible))) { place in
+                        Button { selectedPlaceID = place.id } label: {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Image(systemName: "mappin.circle.fill").font(.title2)
+                                    .foregroundStyle(swatch(place.category))
+                                Text(place.name).font(.subheadline.weight(.semibold)).lineLimit(2)
+                                Text("\(place.category)\nx \(Int(place.x))، y \(Int(place.y))")
+                                    .font(.caption).foregroundStyle(.secondary)
+                                Text(selectedPlaceID == place.id ? "مختارة" : "Select")
+                                    .font(.caption2.weight(.bold))
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading).padding(11)
+                            .background(Color.sgBackground, in: RoundedRectangle(cornerRadius: 14))
+                            .overlay(RoundedRectangle(cornerRadius: 14)
+                                .stroke(selectedPlaceID == place.id ? Color.sgCash : Color.white.opacity(0.08), lineWidth: 1))
+                        }.buttonStyle(.plain)
+                    }
+                }
+                if rows.count > catalogVisible {
+                    Button("Show more") { catalogVisible += 40 }.buttonStyle(SecondaryButtonStyle())
+                }
+            }
+            Text("الانتقال الفعلي غير مفعّل: لا حقول موضع لاعب/مركبة ومرايا منطقة موثقة آمنة في محركنا؛ الاختيار والإحداثيات للبحث فقط. Map data: GTAVIMap by jeanropke.")
+                .font(.caption).foregroundStyle(Color.sgTangerine)
+        }
+    }
+
+    private var allStatsTab: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            statsTab
+            completionTab
+            featureInfo(FeatureEditor.completionCounters.map { "\($0.label): حد \($0.max)" })
+        }
+    }
+
+    private var saveDataTab: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            featureInfo([
+                "الاسم: \(saveTitle ?? "غير موجود")",
+                "آخر حفظ: \(saveDate?.formatted(date: .abbreviated, time: .shortened) ?? "غير موجود")",
+                "الإكمال: \(featureState?.completionPercent.map { String(format: "%.2f%%", $0) } ?? "غير موجود")",
+                "الحاوية: \(downloaded?.container.id ?? "—")",
+                "النسخة الاحتياطية: \(backupFolderName ?? "—")",
+                "Atoms: \(downloaded?.atoms.keys.sorted().joined(separator: "، ") ?? "—")"
+            ])
+            Text("استخدم بطاقة الإرسال أسفل المحرر لتجهيز ZIP المعدل مع manifest وبصمات SHA256.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private var trophiesTab: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            completionTab
+            Text("منح جوائز/إنجازات Xbox نفسه غير مفعّل: خدمة الإنجازات خارج Connected Storage وتحتاج هوية عنوان/منصة موثوقة؛ عدّادات الإكمال داخل التخزينة مفعّلة أعلاه.")
+                .font(.caption).foregroundStyle(Color.sgTangerine)
+        }
+    }
+
+    private var fixTab: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            featureInfo([
+                "2016: Xbox يرفض كتابة Connected Storage من هذا العميل بسياسة منصة.",
+                "الحل العملي الحالي: تصدير ZIP معدّل والإرسال من Windows عبر Xbox app / Save Garage.",
+                "تجربة SISU/TitleToken مدمجة في تسجيل الدخول؛ سجل التشخيص يبين claim sections وtid/dty دون توكنات.",
+                "احتفظ بالنسخة الاحتياطية الأصلية ولا تستبدل حاوية مختلفة."
+            ])
+            Button("تشغيل الفحص الذاتي") { runSelfTest() }.buttonStyle(PrimaryButtonStyle())
+            if !selfTestResults.isEmpty { featureInfo(selfTestResults) }
         }
     }
 
@@ -601,8 +861,49 @@ struct ContentView: View {
             featureToggle("إصلاح مجاني لكل السيارات",
                           "تصفير تكلفة إصلاح كل سيارة في القائمة",
                           $featureOptions.garageFreeRepair)
-            Text("إضافة سيارات جديدة للكراج غير مفعّلة: تحتاج سجلات مركبات كاملة وكتالوج 334 سيارة، ونقلها الخاطئ قد يفسد التخزينة.")
-                .font(.caption).foregroundStyle(Color.sgText.opacity(0.6))
+            catalogHeader(kind: "Add a car — اختيار بصري")
+            if !catalog.cars.isEmpty {
+                let cats = Dictionary(grouping: catalog.cars, by: \.cls).map { ($0.key, $0.value.count) }
+                    .sorted { $0.1 > $1.1 }
+                categoryChips([("الكل", catalog.cars.count)] + cats)
+                let rows = catalog.cars.filter {
+                    (catalogCategory == "الكل" || $0.cls == catalogCategory)
+                        && (catalogQuery.isEmpty || $0.name.localizedCaseInsensitiveContains(catalogQuery)
+                            || $0.cls.localizedCaseInsensitiveContains(catalogQuery))
+                }
+                Text("السيارات: \(rows.count)").font(.caption.weight(.semibold))
+                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
+                    ForEach(Array(rows.prefix(catalogVisible))) { car in
+                        Button { selectedCarID = car.id } label: {
+                            VStack(alignment: .leading, spacing: 8) {
+                                ZStack {
+                                    RoundedRectangle(cornerRadius: 12).fill(swatch(car.id).opacity(0.22))
+                                    Image(systemName: "car.fill").font(.title).foregroundStyle(swatch(car.id))
+                                }.frame(height: 64)
+                                HStack(spacing: 4) {
+                                    ForEach(0..<3, id: \.self) { i in
+                                        Circle().fill(swatch(car.id + "\(i)")).frame(width: 12, height: 12)
+                                    }
+                                    Spacer()
+                                    Text(selectedCarID == car.id ? "مختارة" : "+Add").font(.caption2.weight(.bold))
+                                }
+                                Text(car.name.isEmpty ? car.id : car.name)
+                                    .font(.subheadline.weight(.semibold)).lineLimit(2)
+                                Text("\(car.cls) — \(car.tag)").font(.caption).foregroundStyle(.secondary)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading).padding(11)
+                            .background(Color.sgBackground, in: RoundedRectangle(cornerRadius: 14))
+                            .overlay(RoundedRectangle(cornerRadius: 14)
+                                .stroke(selectedCarID == car.id ? Color.sgCash : Color.white.opacity(0.08), lineWidth: 1))
+                        }.buttonStyle(.plain)
+                    }
+                }
+                if rows.count > catalogVisible {
+                    Button("Show more") { catalogVisible += 40 }.buttonStyle(SecondaryButtonStyle())
+                }
+            }
+            Text("إضافة سيارة جديدة غير مفعّلة بأمان: تحتاج سجل donor كاملاً ومكان كراج حر ومرايا compendium؛ الاختيار بصري، وإصلاح سياراتك الحالية أعلاه مفعّل فعلياً.")
+                .font(.caption).foregroundStyle(Color.sgTangerine)
         }
     }
 
@@ -614,8 +915,10 @@ struct ContentView: View {
             featureToggle("تعبئة الدروع للحد الأقصى",
                           "كل قطع دروع الأزياء المحفوظة للشخصيتين",
                           $featureOptions.wardrobeArmourFull)
-            Text("إضافة/لبس قطع جديدة غير مفعّلة: تحتاج كتالوج 4,873 قطعة وسجلات الأزياء، ولسه ما نُقلت بأمان.")
-                .font(.caption).foregroundStyle(Color.sgText.opacity(0.6))
+            catalogHeader(kind: "Wardrobe — اختيار سكنات بصري وإضافة فعلية")
+            if !catalog.items.isEmpty { itemGrid(list: 4, icon: "tshirt.fill", selectable: true) }
+            Text("القطع المختارة تُضاف فعلياً لخزانة الشخصية مع مرآة unlock وتُتحقق بإعادة القراءة عند تجهيز الحزمة/الرفع. لبس قطعة مباشرة على الزي الحالي غير مفعّل.")
+                .font(.caption).foregroundStyle(.secondary)
         }
     }
 
