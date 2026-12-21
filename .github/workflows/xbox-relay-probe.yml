@@ -1,0 +1,49 @@
+name: Xbox Relay Probe (no account)
+on:
+  workflow_dispatch:
+jobs:
+  probe-arm:
+    runs-on: windows-11-arm
+    timeout-minutes: 30
+    steps:
+      - name: OS and session info
+        shell: pwsh
+        run: |
+          Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version, OSArchitecture
+          whoami; $env:SESSIONNAME
+          Get-AppxPackage Microsoft.WindowsStore | Select-Object Name, Version, Status
+          Get-AppxPackage Microsoft.GamingApp | Select-Object Name, Version, Status
+          Get-AppxPackage Microsoft.GamingServices | Select-Object Name, Version, Status
+          Get-AppxPackage Microsoft.XboxIdentityProvider | Select-Object Name, Version, Status
+          winget --version
+      - name: Try installing Xbox app via winget (msstore source)
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          winget install --id 9MV0B5HZVK9Z --source msstore --accept-package-agreements --accept-source-agreements --disable-interactivity
+          Get-AppxPackage Microsoft.GamingApp | Select-Object Name, Version, Status, PackageFamilyName
+      - name: Try installing Gaming Services via winget
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          winget install --id 9MWPM2CQNLHN --source msstore --accept-package-agreements --accept-source-agreements --disable-interactivity
+          Get-AppxPackage Microsoft.GamingServices | Select-Object Name, Version, Status
+          Get-Service GamingServices, GamingServicesNet -ErrorAction SilentlyContinue | Select-Object Name, Status
+      - name: Broker prerequisites
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          Get-Command Invoke-CommandInDesktopPackage -ErrorAction SilentlyContinue
+          $pkg = Get-AppxPackage Microsoft.GamingApp
+          if ($pkg) { "GamingApp PackageFamilyName: $($pkg.PackageFamilyName)" } else { "GamingApp NOT installed" }
+  probe-server:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: OS and Store/Xbox presence on Windows Server runner
+        shell: pwsh
+        run: |
+          Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version, OSArchitecture
+          Get-AppxPackage Microsoft.WindowsStore | Select-Object Name, Version, Status
+          Get-AppxPackage Microsoft.GamingApp | Select-Object Name, Version, Status
+          winget --version
