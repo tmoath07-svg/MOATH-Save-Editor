@@ -563,7 +563,46 @@ final class XboxClient: ObservableObject {
     /// لا هيدرات، لا جسم، لا query string).
     /// - Parameter signWithAuthorization: nil = بلا توقيع؛ "" = توقيع بتفويض
     ///   فارغ؛ قيمة أخرى = توقيع بهذه القيمة كـ Authorization.
+    /// إعادة محاولة تلقائية على أخطاء الشبكة العابرة لكل الطلبات (حتى 4 محاولات، backoff).
     private func perform(
+        stage: String,
+        method: String,
+        url: URL,
+        headers: [String: String],
+        body: Data?,
+        signWithAuthorization: String?,
+        timeout: TimeInterval = 60
+    ) async throws -> HTTPResult {
+        var attempt = 0
+        while true {
+            attempt += 1
+            do {
+                let result = try await performOnce(stage: stage, method: method, url: url, headers: headers, body: body, signWithAuthorization: signWithAuthorization, timeout: timeout)
+                if (result.status == 429 || result.status >= 500) && attempt < 4 && stage != "auth-poll" {
+                    log.log(stage, "HTTP \(result.status) محاولة \(attempt)، إعادة بعد تأخير")
+                    try await Task.sleep(nanoseconds: UInt64(attempt * 2) * 1_000_000_000)
+                    continue
+                }
+                if !(200..<300).contains(result.status) {
+                    let names = headers.keys.sorted().joined(separator: ",")
+                    let bodyText = String(data: result.data.prefix(300), encoding: .utf8) ?? ""
+                    let clean = bodyText.replacingOccurrences(of: "[A-Za-z0-9+/=_-]{40,}", with: "<redacted>", options: .regularExpression)
+                    log.log(stage, "فشل HTTP \(result.status) ترويسات:[\(names)] signed=\(signWithAuthorization != nil) body:\(clean)")
+                }
+                return result
+            } catch let error as XboxError {
+                if case .network(_, let code) = error, XboxError.isTransientNetwork(code), attempt < 4, stage != "auth-poll" {
+                    log.log(stage, "خطأ شبكة عابر \(code) محاولة \(attempt)/4، إعادة تلقائية")
+                    statusText = "انقطع الاتصال لحظة، نعيد المحاولة تلقائياً…"
+                    try await Task.sleep(nanoseconds: UInt64(attempt * 2) * 1_000_000_000)
+                    continue
+                }
+                throw error
+            }
+        }
+    }
+
+    private func performOnce(
         stage: String,
         method: String,
         url: URL,
@@ -1073,16 +1112,16 @@ final class XboxClient: ObservableObject {
             statusText = "جارٍ الرفع…"
             do {
                 try await performUpload(
+                    session: session, save: save, modifiedAtoms: modifiedAtoms, signed: true
+                )
+                log.log("upload", "نجح الرفع موقّعاً")
+            } catch let error as XboxError where isLockAuthFailure(error) {
+                log.log("upload", "رُفض القفل موقّعاً، إعادة محاولة أخيرة بدون توقيع")
+                statusText = "جارٍ إعادة الرفع بدون توقيع…"
+                try await performUpload(
                     session: session, save: save, modifiedAtoms: modifiedAtoms, signed: false
                 )
                 log.log("upload", "نجح الرفع بدون توقيع")
-            } catch let error as XboxError where isLockAuthFailure(error) {
-                log.log("upload", "رُفض القفل بدون توقيع، إعادة محاولة واحدة مع Signature")
-                statusText = "جارٍ إعادة الرفع مع التوقيع…"
-                try await performUpload(
-                    session: session, save: save, modifiedAtoms: modifiedAtoms, signed: true
-                )
-                log.log("upload", "نجح الرفع مع Signature")
             }
             statusText = "تم الرفع والتحقق بنجاح"
         } catch {

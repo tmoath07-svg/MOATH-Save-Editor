@@ -58,6 +58,8 @@ struct ContentView: View {
     @State private var targetMoney: MoneyState?
     @State private var featureOptions = FeatureOptions()
     @State private var featureState: FeatureState?
+    @State private var saveTitle: String?
+    @State private var saveDate: Date?
 
     // حالة الواجهة
     @State private var selectedTab: EditorTab = .money
@@ -292,7 +294,8 @@ struct ContentView: View {
                                         .font(.subheadline.weight(.semibold))
                                         .foregroundStyle(Color.sgText)
                                     Text(ByteCountFormatter.string(fromByteCount: Int64(container.size),
-                                                                   countStyle: .file))
+                                                                   countStyle: .file)
+                                         + (container.clientFileTime.map { " — \($0)" } ?? ""))
                                         .font(.caption)
                                         .foregroundStyle(Color.sgText.opacity(0.6))
                                 }
@@ -338,6 +341,35 @@ struct ContentView: View {
     private var editorCard: some View {
         card(title: "تعديل التخزينة", icon: "slider.horizontal.3") {
             VStack(alignment: .leading, spacing: 14) {
+                // تعريف التخزينة الحالية من بياناتها الفعلية
+                VStack(alignment: .leading, spacing: 4) {
+                    Label(saveTitle ?? "اسم التخزينة غير موجود في بياناتها",
+                          systemImage: "doc.text.fill")
+                        .font(.headline)
+                    if let pct = featureState?.completionPercent {
+                        Label("نسبة الإكمال: \(String(format: "%.2f", pct))%",
+                              systemImage: "chart.pie.fill")
+                            .font(.subheadline)
+                    } else {
+                        Label("نسبة الإكمال غير موجودة في بيانات التخزينة",
+                              systemImage: "chart.pie.fill")
+                            .font(.subheadline)
+                            .foregroundStyle(Color.sgText.opacity(0.65))
+                    }
+                    if let saveDate {
+                        Label("آخر حفظ: \(saveDate.formatted(date: .abbreviated, time: .shortened))",
+                              systemImage: "clock.fill")
+                            .font(.subheadline)
+                    } else {
+                        Label("وقت آخر حفظ غير موجود في بيانات التخزينة",
+                              systemImage: "clock.fill")
+                            .font(.subheadline)
+                            .foregroundStyle(Color.sgText.opacity(0.65))
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+                .background(Color.sgBackground, in: RoundedRectangle(cornerRadius: 12))
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         ForEach(EditorTab.allCases) { tab in
@@ -506,17 +538,17 @@ struct ContentView: View {
                 characterSection(title: "Lucia", color: .sgLucia) {
                     moneyRow(title: "الكاش (Cash)",
                              current: original.luciaCash, new: target.luciaCash,
-                             limit: 20_000,
+                             limit: 20_000, available: original.luciaCashAvailable,
                              binding: moneyBinding(\.luciaCash, limit: 20_000),
                              color: .sgLucia)
                     moneyRow(title: "BuckMe",
                              current: original.luciaBank, new: target.luciaBank,
-                             limit: original.bankCapacity,
+                             limit: original.bankCapacity, available: original.luciaBankAvailable,
                              binding: moneyBinding(\.luciaBank, limit: original.bankCapacity),
                              color: .sgLucia)
                     moneyRow(title: "Family Savings",
                              current: original.luciaSavings, new: target.luciaSavings,
-                             limit: original.savingsCapacity,
+                             limit: original.savingsCapacity, available: original.luciaSavingsAvailable,
                              binding: moneyBinding(\.luciaSavings, limit: original.savingsCapacity),
                              color: .sgLucia)
                 }
@@ -524,17 +556,17 @@ struct ContentView: View {
                 characterSection(title: "Jason", color: .sgJason) {
                     moneyRow(title: "الكاش (Cash)",
                              current: original.jasonCash, new: target.jasonCash,
-                             limit: 20_000,
+                             limit: 20_000, available: original.jasonCashAvailable,
                              binding: moneyBinding(\.jasonCash, limit: 20_000),
                              color: .sgJason)
                     moneyRow(title: "BuckMe",
                              current: original.jasonBank, new: target.jasonBank,
-                             limit: original.bankCapacity,
+                             limit: original.bankCapacity, available: original.jasonBankAvailable,
                              binding: moneyBinding(\.jasonBank, limit: original.bankCapacity),
                              color: .sgJason)
                     moneyRow(title: "Family Savings",
                              current: original.jasonSavings, new: target.jasonSavings,
-                             limit: original.savingsCapacity,
+                             limit: original.savingsCapacity, available: original.jasonSavingsAvailable,
                              binding: moneyBinding(\.jasonSavings, limit: original.savingsCapacity),
                              color: .sgJason)
                 }
@@ -576,7 +608,7 @@ struct ContentView: View {
         .overlay(RoundedRectangle(cornerRadius: 14).stroke(color.opacity(0.35), lineWidth: 1))
     }
 
-    private func moneyRow(title: String, current: Int, new: Int, limit: Int,
+    private func moneyRow(title: String, current: Int, new: Int, limit: Int, available: Bool = true,
                           binding: Binding<Int>, color: Color) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
@@ -585,6 +617,10 @@ struct ContentView: View {
                 Text("الحد: \(max(0, limit).formatted())")
                     .font(.caption)
                     .foregroundStyle(Color.sgText.opacity(0.6))
+            }
+            if !available {
+                Text("غير موجود في هذه التخزينة بعد (الشخصية/الحساب لم يُفتح) — لا يمكن تعديله هنا.")
+                    .font(.caption).foregroundStyle(Color.sgTangerine)
             }
             HStack(spacing: 10) {
                 TextField("0", value: binding, format: .number)
@@ -595,14 +631,14 @@ struct ContentView: View {
                     .padding(.vertical, 8)
                     .background(Color.sgCard, in: RoundedRectangle(cornerRadius: 10))
                     .overlay(RoundedRectangle(cornerRadius: 10).stroke(color.opacity(0.4), lineWidth: 1))
-                    .disabled(busy)
+                    .disabled(busy || !available)
                 Button("الحد الأقصى") { binding.wrappedValue = max(0, limit) }
                     .font(.subheadline.weight(.semibold))
                     .padding(.horizontal, 12)
                     .padding(.vertical, 10)
                     .foregroundStyle(color)
                     .background(color.opacity(0.15), in: RoundedRectangle(cornerRadius: 10))
-                    .disabled(busy)
+                    .disabled(busy || !available)
             }
             HStack(spacing: 6) {
                 Text("الحالي:").foregroundStyle(Color.sgText.opacity(0.6))
@@ -889,6 +925,9 @@ struct ContentView: View {
         targetMoney = money
         featureState = FeatureEditor.scan(jsav: decoded)
         featureOptions = FeatureOptions()
+        let info = SaveEngine.saveInfo(asav: asav)
+        saveTitle = info.title
+        saveDate = info.savedAt
         diag.log("Decode", "تم فك «Save Game Data» (\(asav.count) بايت) وقراءة الأموال.")
     }
 
@@ -940,12 +979,12 @@ struct ContentView: View {
 
     private func setAllToMax() {
         guard var target = targetMoney, let original = originalMoney else { return }
-        target.luciaCash = 20_000
-        target.jasonCash = 20_000
-        target.luciaBank = max(0, original.bankCapacity)
-        target.jasonBank = max(0, original.bankCapacity)
-        target.luciaSavings = max(0, original.savingsCapacity)
-        target.jasonSavings = max(0, original.savingsCapacity)
+        if originalMoney?.luciaCashAvailable == true { target.luciaCash = 20_000 }
+        if originalMoney?.jasonCashAvailable == true { target.jasonCash = 20_000 }
+        if original.luciaBankAvailable { target.luciaBank = max(0, original.bankCapacity) }
+        if original.jasonBankAvailable { target.jasonBank = max(0, original.bankCapacity) }
+        if original.luciaSavingsAvailable { target.luciaSavings = max(0, original.savingsCapacity) }
+        if original.jasonSavingsAvailable { target.jasonSavings = max(0, original.savingsCapacity) }
         targetMoney = target
     }
 

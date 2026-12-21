@@ -38,6 +38,12 @@ struct MoneyState: Sendable {
     var jasonSavings: Int
     var bankCapacity: Int
     var savingsCapacity: Int
+    var luciaCashAvailable = true
+    var jasonCashAvailable = true
+    var luciaBankAvailable = true
+    var jasonBankAvailable = true
+    var luciaSavingsAvailable = true
+    var jasonSavingsAvailable = true
 }
 
 func fail(_ text: String) -> SaveEngineError { .message(text) }
@@ -745,6 +751,30 @@ enum SaveEngine {
         }
         writeU32LE(&blob, 0x0C, chain)
         return Data(blob)
+    }
+
+    /// معلومات تعريفية من رأس ASAV: العنوان UTF-16 عند 0x28، وقت الحفظ
+    /// u64 (epoch) عند 0x20. القيم غير الموجودة ترجع nil ولا تُخترع.
+    static func saveInfo(asav: Data) -> (title: String?, savedAt: Date?) {
+        let raw = [UInt8](asav)
+        guard raw.count >= headerSize, Array(raw[..<4]) == Array("ASAV".utf8) else {
+            return (nil, nil)
+        }
+        var units: [UInt16] = []
+        var i = 0x028
+        while i + 1 < 0x128 {
+            let unit = UInt16(raw[i]) | UInt16(raw[i + 1]) << 8
+            if unit == 0 { break }
+            units.append(unit)
+            i += 2
+        }
+        let title = String(decoding: units, as: UTF16.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        var epoch: UInt64 = 0
+        for k in 0..<8 { epoch |= UInt64(raw[0x020 + k]) << UInt64(k * 8) }
+        let date = (1_000_000_000...4_000_000_000).contains(epoch)
+            ? Date(timeIntervalSince1970: TimeInterval(epoch)) : nil
+        return (title.isEmpty ? nil : title, date)
     }
 }
 
@@ -1479,7 +1509,13 @@ enum MoneyEditor {
             luciaSavings: value(0) { $0.savings?.total ?? 0 },
             jasonSavings: value(1) { $0.savings?.total ?? 0 },
             bankCapacity: bankCapacity,
-            savingsCapacity: savingsCapacity)
+            savingsCapacity: savingsCapacity,
+            luciaCashAvailable: snaps.count > 0 && !snaps[0].cashRows.isEmpty,
+            jasonCashAvailable: snaps.count > 1 && !snaps[1].cashRows.isEmpty,
+            luciaBankAvailable: snaps.count > 0 && snaps[0].bank != nil,
+            jasonBankAvailable: snaps.count > 1 && snaps[1].bank != nil,
+            luciaSavingsAvailable: snaps.count > 0 && snaps[0].savings != nil,
+            jasonSavingsAvailable: snaps.count > 1 && snaps[1].savings != nil)
     }
 
     static func apply(jsav: Data, target: MoneyState) throws -> Data {
