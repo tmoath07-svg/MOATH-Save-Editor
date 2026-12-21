@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import CryptoKit
 
 // MARK: - الألوان (قيم لونية من Save Garage)
 
@@ -74,6 +75,7 @@ struct ContentView: View {
     @State private var successText: String?
     @State private var infoText: String?
     @State private var showUploadConfirm = false
+    @State private var exportURL: URL?
     @State private var selfTestResults: [String] = []
 
     private var busy: Bool { xbox.busy || working || preparingKeys }
@@ -99,13 +101,13 @@ struct ContentView: View {
         .background(Color.sgBackground.ignoresSafeArea())
         .foregroundStyle(Color.sgText)
         .task { await prepareKeys() }
-        .alert("تأكيد الرفع إلى Xbox", isPresented: $showUploadConfirm) {
+        .alert("تجربة الرفع المباشر", isPresented: $showUploadConfirm) {
             Button("إلغاء", role: .cancel) {}
-            Button("تعديل ورفع", role: .destructive) {
+            Button("جرّب الرفع", role: .destructive) {
                 Task { await uploadModified() }
             }
         } message: {
-            Text("سيتم استبدال التخزينة على Xbox بالتخزينة المعدلة.\n\nأغلق اللعبة على الكونسول أولاً قبل الرفع.\n\nنسخة احتياطية خام من التخزينة الأصلية محفوظة على هذا الجهاز\(backupFolderName.map { " في Backups/\($0)" } ?? "").")
+            Text("الرفع المباشر من الجوال مرفوض حالياً من Xbox برمز 2016 بسبب سياسة المنصة، وغالباً سيفشل. الطريق العملي هو تصدير الحزمة المعدلة وإرسالها من Windows عبر Xbox app / Save Garage.\n\nإن نجح الرفع فسيستبدل التخزينة على Xbox؛ أغلق اللعبة على الكونسول أولاً.")
         }
     }
 
@@ -768,21 +770,39 @@ struct ContentView: View {
     // MARK: الرفع
 
     private var uploadCard: some View {
-        card(title: "الرفع إلى Xbox", icon: "icloud.and.arrow.up.fill") {
+        card(title: "إرسال التعديل إلى Xbox", icon: "square.and.arrow.up.fill") {
             VStack(alignment: .leading, spacing: 10) {
-                Text("بعد الرفع افتح اللعبة على الإكس بوكس وستصلك التخزينة المعدلة. أغلق اللعبة على الكونسول قبل الرفع.")
+                Text("القراءة والتنزيل يعملان من الجوال، لكن Xbox يرفض كتابة Connected Storage من هذا العميل برمز 2016 (سياسة منصة). الكتابة الموثقة تحتاج Xbox/Windows موثوقاً؛ لذلك صدّر الحزمة المعدلة وشاركها إلى PC، ثم أرسلها من Windows عبر Xbox app / Save Garage.")
                     .font(.subheadline)
-                    .foregroundStyle(Color.sgText.opacity(0.8))
+                    .foregroundStyle(Color.sgText.opacity(0.85))
                 Button {
-                    showUploadConfirm = true
+                    Task { await exportModified() }
                 } label: {
                     HStack {
                         if working { ProgressView().tint(.white) }
-                        Text("تعديل ورفع إلى Xbox")
+                        Text("تجهيز حزمة التخزينة المعدلة")
                     }
                     .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(PrimaryButtonStyle())
+                .disabled(busy)
+                if let exportURL {
+                    ShareLink(item: exportURL) {
+                        Label("مشاركة الحزمة المعدلة ZIP", systemImage: "square.and.arrow.up")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(SecondaryButtonStyle())
+                    Text("الحزمة محفوظة أيضاً في Documents/Exports. لا ترفعها إلا للحساب نفسه، واحتفظ بالنسخة الاحتياطية الأصلية.")
+                        .font(.footnote)
+                        .foregroundStyle(Color.sgText.opacity(0.7))
+                }
+                Button {
+                    showUploadConfirm = true
+                } label: {
+                    Text("تجربة الرفع المباشر (غالباً 2016)")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(SecondaryButtonStyle())
                 .disabled(busy)
             }
         }
@@ -960,6 +980,7 @@ struct ContentView: View {
         successText = nil
         // مسح أي تخزينة سابقة حتى لا تختلط بالمحرر إن فشل هذا التنزيل.
         downloaded = nil
+        exportURL = nil
         backupFolderName = nil
         originalASAV = nil
         jsav = nil
@@ -978,7 +999,7 @@ struct ContentView: View {
             workingText = "جارٍ فك التخزينة…"
             try await decode(save)
             downloaded = save
-            successText = "تم تنزيل التخزينة وفكّها بنجاح. عدّل الأموال ثم ارفعها."
+            successText = "تم تنزيل التخزينة وفكّها بنجاح. عدّل ثم جهّز حزمة التصدير."
         } catch {
             showError("فشل تنزيل أو فك التخزينة", error)
         }
@@ -1041,38 +1062,131 @@ struct ContentView: View {
         diag.log("Decode", "تم فك «Save Game Data» (\(asav.count) بايت) وقراءة الأموال.")
     }
 
+    private struct ModifiedPackage {
+        let save: DownloadedSave
+        let jsav: Data
+        let asav: Data
+        let atoms: [String: Data]
+        let target: MoneyState
+    }
+
     @MainActor
-    private func uploadModified() async {
+    private func makeModifiedPackage() throws -> ModifiedPackage {
         guard let save = downloaded, let jsav, let originalASAV,
               let target = targetMoney, let keys else {
-            errorText = "لا توجد تخزينة مفكوكة جاهزة للرفع. نزّل تخزينة وفكّها أولاً."
-            return
+            throw SaveEditorUIError.message("لا توجد تخزينة مفكوكة جاهزة. نزّل تخزينة وفكّها أولاً.")
         }
+        var modifiedJSAV = try MoneyEditor.apply(jsav: jsav, target: target)
+        if featureOptions.anyEnabled {
+            modifiedJSAV = try FeatureEditor.apply(jsav: modifiedJSAV, options: featureOptions)
+            diag.log("Features", "طُبقت تعديلات التبويبات المفعّلة.")
+        }
+        let modifiedASAV = try SaveEngine.encodeASAV(jsav: modifiedJSAV,
+                                                 template: originalASAV,
+                                                 keys: keys)
+        var modifiedAtoms: [String: Data] = [:]
+        if save.atoms["Save Game Data"] != nil {
+            modifiedAtoms["Save Game Data"] = modifiedASAV
+        }
+        if save.atoms["Save Game Header"] != nil {
+            modifiedAtoms["Save Game Header"] = try SaveEngine.buildHeader(asav: modifiedASAV)
+        }
+        guard !modifiedAtoms.isEmpty else {
+            throw SaveEditorUIError.message("لا توجد atoms قابلة للتصدير في التخزينة الأصلية.")
+        }
+        return ModifiedPackage(save: save, jsav: modifiedJSAV, asav: modifiedASAV,
+                               atoms: modifiedAtoms, target: target)
+    }
+
+    @MainActor
+    private func exportModified() async {
+        errorText = nil
+        successText = nil
+        working = true
+        workingText = "جارٍ تطبيق التعديلات وتجهيز حزمة ZIP…"
+        defer { working = false; workingText = "" }
+        do {
+            let package = try makeModifiedPackage()
+            let url = try writeExportPackage(package)
+            exportURL = url
+            diag.log("Export", "تم تجهيز حزمة معدلة: \(url.lastPathComponent)")
+            successText = "تم تجهيز الحزمة المعدلة. شارك ملف ZIP إلى PC وأرسله من Windows عبر Xbox app / Save Garage."
+        } catch {
+            showError("فشل تجهيز حزمة التخزينة المعدلة", error)
+        }
+    }
+
+    @MainActor
+    private func writeExportPackage(_ package: ModifiedPackage) throws -> URL {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyyMMdd-HHmmss"
+        let stamp = formatter.string(from: Date())
+        let safeContainer = package.save.container.id
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: ",", with: "-")
+        let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let folder = documents.appendingPathComponent("Exports", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let url = folder.appendingPathComponent("MOATH-\(safeContainer)-modified-\(stamp).zip")
+
+        var atomInfo: [String: Any] = [:]
+        for (name, data) in package.atoms {
+            atomInfo[name] = [
+                "size": data.count,
+                "sha256": SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined(),
+                "cloudAtomGUID": package.save.manifest[name] ?? ""
+            ]
+        }
+        let manifest: [String: Any] = [
+            "format": "MOATH Xbox Connected Storage export v1",
+            "container": package.save.container.id,
+            "displayName": package.save.container.displayName,
+            "etag": package.save.container.etag ?? "",
+            "clientFileTime": package.save.container.clientFileTime ?? "",
+            "atoms": atomInfo,
+            "warning": "Upload only to the same Xbox account/title. Keep the original backup."
+        ]
+        let manifestData = try JSONSerialization.data(withJSONObject: manifest,
+                                                      options: [.prettyPrinted, .sortedKeys])
+        let readme = """
+        MOATH Save Editor — حزمة تخزينة Xbox معدلة
+
+        لماذا لا تُرفع مباشرة من الجوال؟
+        Xbox يرفض كتابة Connected Storage من هذا العميل برمز 2016 (سياسة منصة).
+        الكتابة الموثقة تكون من Xbox أو Windows موثوق، وأدوات الرفع الناجحة تستخدم Xbox app على Windows.
+
+        الاستخدام العملي:
+        1. انقل ملف ZIP إلى Windows PC.
+        2. سجّل الدخول في Xbox app بالحساب نفسه.
+        3. استخدم Save Garage أو أداة Connected Storage موثوقة على Windows لاستبدال atoms الحاوية المذكورة في _manifest.json.
+        4. أغلق اللعبة على Xbox قبل الإرسال، واحتفظ بالنسخة الاحتياطية الأصلية.
+        5. تحقق من SHA256 في _manifest.json قبل الاستبدال.
+
+        لا ترسل الحزمة لحساب آخر، ولا تستبدل حاوية مختلفة.
+        """
+        var entries: [(String, Data)] = package.atoms.keys.sorted().map { ($0, package.atoms[$0]!) }
+        entries.append(("_manifest.json", manifestData))
+        entries.append(("README.txt", Data(readme.utf8)))
+        try StoredZip.make(entries: entries).write(to: url, options: .atomic)
+        return url
+    }
+
+    @MainActor
+    private func uploadModified() async {
         errorText = nil
         successText = nil
         working = true
         workingText = "جارٍ تطبيق التعديلات وإعادة تشفير التخزينة…"
         defer { working = false; workingText = "" }
         do {
-            var modifiedJSAV = try MoneyEditor.apply(jsav: jsav, target: target)
-            if featureOptions.anyEnabled {
-                modifiedJSAV = try FeatureEditor.apply(jsav: modifiedJSAV, options: featureOptions)
-                diag.log("Features", "طُبقت تعديلات التبويبات المفعّلة.")
-            }
-            let modifiedASAV = try SaveEngine.encodeASAV(jsav: modifiedJSAV,
-                                                     template: originalASAV,
-                                                     keys: keys)
-            var modifiedAtoms: [String: Data] = [:]
-            if save.atoms["Save Game Data"] != nil {
-                modifiedAtoms["Save Game Data"] = modifiedASAV
-            }
-            if save.atoms["Save Game Header"] != nil {
-                modifiedAtoms["Save Game Header"] = try SaveEngine.buildHeader(asav: modifiedASAV)
-            }
-            guard !modifiedAtoms.isEmpty else {
-                throw SaveEditorUIError.message("لا توجد atoms قابلة للرفع في التخزينة الأصلية.")
-            }
-            workingText = "جارٍ الرفع إلى Xbox…"
+            let package = try makeModifiedPackage()
+            let save = package.save
+            let modifiedJSAV = package.jsav
+            let modifiedASAV = package.asav
+            let modifiedAtoms = package.atoms
+            let target = package.target
+            workingText = "جارٍ تجربة الرفع المباشر إلى Xbox…"
             try await xbox.upload(save: save, modifiedAtoms: modifiedAtoms)
             diag.log("Upload", "تم رفع التخزينة المعدلة إلى Xbox (\(modifiedAtoms.keys.sorted().joined(separator: ", "))).")
             successText = "تم الرفع بنجاح! افتح اللعبة على الإكس بوكس وستصلك التخزينة المعدلة."
@@ -1116,6 +1230,7 @@ struct ContentView: View {
         containers = []
         selectedContainerIndex = nil
         downloaded = nil
+        exportURL = nil
         backupFolderName = nil
         originalASAV = nil
         jsav = nil
@@ -1133,6 +1248,54 @@ struct ContentView: View {
         let full = String(describing: error)
         errorText = detail == full ? "\(title):\n\(full)" : "\(title):\n\(detail)\n\(full)"
         diag.log("Error", "\(title): \(full)")
+    }
+}
+
+
+// MARK: - ZIP غير مضغوط للتصدير
+
+private enum StoredZip {
+    static func make(entries: [(String, Data)]) -> Data {
+        var out = Data()
+        var central = Data()
+        for (name, data) in entries {
+            let nameData = Data(name.utf8)
+            let crc = crc32(data)
+            let offset = UInt32(out.count)
+            append32(&out, 0x04034b50); append16(&out, 20); append16(&out, 0x0800)
+            append16(&out, 0); append16(&out, 0); append16(&out, 0x21)
+            append32(&out, crc); append32(&out, UInt32(data.count)); append32(&out, UInt32(data.count))
+            append16(&out, UInt16(nameData.count)); append16(&out, 0)
+            out.append(nameData); out.append(data)
+
+            append32(&central, 0x02014b50); append16(&central, 20); append16(&central, 20)
+            append16(&central, 0x0800); append16(&central, 0); append16(&central, 0); append16(&central, 0x21)
+            append32(&central, crc); append32(&central, UInt32(data.count)); append32(&central, UInt32(data.count))
+            append16(&central, UInt16(nameData.count)); append16(&central, 0); append16(&central, 0)
+            append16(&central, 0); append16(&central, 0); append32(&central, 0); append32(&central, offset)
+            central.append(nameData)
+        }
+        let centralOffset = UInt32(out.count)
+        out.append(central)
+        append32(&out, 0x06054b50); append16(&out, 0); append16(&out, 0)
+        append16(&out, UInt16(entries.count)); append16(&out, UInt16(entries.count))
+        append32(&out, UInt32(central.count)); append32(&out, centralOffset); append16(&out, 0)
+        return out
+    }
+
+    private static func append16(_ data: inout Data, _ value: UInt16) {
+        var v = value.littleEndian; withUnsafeBytes(of: &v) { data.append(contentsOf: $0) }
+    }
+    private static func append32(_ data: inout Data, _ value: UInt32) {
+        var v = value.littleEndian; withUnsafeBytes(of: &v) { data.append(contentsOf: $0) }
+    }
+    private static func crc32(_ data: Data) -> UInt32 {
+        var crc: UInt32 = 0xffffffff
+        for byte in data {
+            crc ^= UInt32(byte)
+            for _ in 0..<8 { crc = (crc >> 1) ^ (0xedb88320 & (0 &- (crc & 1))) }
+        }
+        return crc ^ 0xffffffff
     }
 }
 

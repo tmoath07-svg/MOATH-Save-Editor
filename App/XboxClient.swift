@@ -53,6 +53,10 @@ enum XboxError: Error, LocalizedError {
             if let code, !code.isEmpty {
                 text += " (\(code))"
             }
+            if code == "2016" {
+                text += " — رفض سياسة منصة Xbox لكتابة Connected Storage من هذا العميل؛ تسجيل الخروج والدخول لن يصلحه. استخدم تصدير الحزمة والإرسال من Windows عبر Xbox app"
+                return text
+            }
             switch status {
             case 401, 403:
                 text += " — الجلسة مرفوضة أو منتهية، جرّب تسجيل الخروج ثم الدخول من جديد"
