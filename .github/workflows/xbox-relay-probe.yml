@@ -48,7 +48,7 @@ jobs:
             if ($p) { $p | Format-List Name, Version, Status, PackageFamilyName | Out-String } else { "$n NOT installed" }
           }
           Get-Service GamingServices, GamingServicesNet -ErrorAction SilentlyContinue | Format-Table Name, Status | Out-String
-      - name: Identity probe inside GamingApp package (no account, no token)
+      - name: Identity and transfer-token probe inside GamingApp package (no account)
         if: always()
         shell: pwsh
         continue-on-error: true
@@ -60,7 +60,7 @@ jobs:
           $inner = @'
           $log = 'C:\Users\Public\identity-probe.txt'
           function Log($m) { Add-Content -Path $log -Value $m }
-          Set-Content -Path $log -Value 'identity-probe start (no account, no token requested)'
+          Set-Content -Path $log -Value 'identity-probe start (no account, no real token)'
           function Describe-Error($e) {
             while ($e.InnerException) { $e = $e.InnerException }
             return ($e.GetType().FullName + ' HResult=0x' + ('{0:X8}' -f $e.HResult) + ' Message=' + $e.Message)
@@ -69,12 +69,15 @@ jobs:
             return [Type]::GetType($name + ', ' + $assembly + ', ContentType=WindowsRuntime')
           }
           function Await-Op($op, $timeoutMs) {
-            $m = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncInfo' } | Select-Object -First 1
-            $task = $m.Invoke($null, @($op))
-            $done = $false
-            try { $done = $task.Wait($timeoutMs) } catch { throw $_.Exception }
-            if (-not $done) { return [pscustomobject]@{ Timeout = $true; Result = $null } }
-            return [pscustomobject]@{ Timeout = $false; Result = $op.GetResults() }
+            $sw = [Diagnostics.Stopwatch]::StartNew()
+            while ($sw.ElapsedMilliseconds -lt $timeoutMs) {
+              $status = [int]$op.Status
+              if ($status -eq 1) { return [pscustomobject]@{ Timeout = $false; Result = $op.GetResults() } }
+              if ($status -eq 3) { throw ('Async operation error, ErrorCode=' + $op.ErrorCode) }
+              if ($status -eq 2) { throw 'Async operation canceled' }
+              Start-Sleep -Milliseconds 500
+            }
+            return [pscustomobject]@{ Timeout = $true; Result = $null }
           }
           function Report-User($label, $u) {
             if ($null -eq $u) { Log ($label + ': NULL user'); return }
@@ -90,7 +93,7 @@ jobs:
               }
             }
           }
-          try { Log ('whoami: ' + (whoami)); Log ('SESSIONNAME=[' + $env:SESSIONNAME + ']'); Log ('LOCALAPPDATA=' + $env:LOCALAPPDATA) } catch { Log ('whoami failed: ' + (Describe-Error $_.Exception)) }
+          try { Log ('whoami: ' + (whoami)); Log ('SESSIONNAME=[' + $env:SESSIONNAME + ']') } catch { Log ('whoami failed: ' + (Describe-Error $_.Exception)) }
           try { Add-Type -AssemblyName System.Runtime.WindowsRuntime; Log 'System.Runtime.WindowsRuntime loaded' } catch { Log ('runtime load failed: ' + (Describe-Error $_.Exception)) }
           try {
             $pkgType = Get-WinRTType 'Windows.ApplicationModel.Package' 'Windows'
@@ -102,45 +105,24 @@ jobs:
             $managerType = Get-WinRTType 'Microsoft.GamePlatform.Services.Identity.XboxAuthManager' 'Microsoft.GamePlatform.Services'
             $initType = Get-WinRTType 'Microsoft.GamePlatform.Services.Identity.XboxAuthInitializationArgs' 'Microsoft.GamePlatform.Services'
             $userType = Get-WinRTType 'Microsoft.GamePlatform.Services.Identity.User' 'Microsoft.GamePlatform.Services'
+            $authResultType = Get-WinRTType 'Microsoft.GamePlatform.Services.Identity.AuthResult' 'Microsoft.GamePlatform.Services'
             Log ('XboxAuthManager type loaded: ' + ($null -ne $managerType))
-            Log ('XboxAuthInitializationArgs type loaded: ' + ($null -ne $initType))
             Log ('Identity.User type loaded: ' + ($null -ne $userType))
+            Log ('Identity.AuthResult type loaded: ' + ($null -ne $authResultType))
+            if ($authResultType) { Log ('AuthResult properties: ' + (($authResultType.GetProperties() | ForEach-Object { $_.Name } | Sort-Object -Unique) -join ', ')) }
             if ($managerType) {
-              Log ('manager assembly: ' + $managerType.Assembly.Location)
               Log ('XboxAuthManager methods: ' + (($managerType.GetMethods() | ForEach-Object { $_.Name } | Sort-Object -Unique) -join ', '))
-              foreach ($sig in ($managerType.GetMethods() | Where-Object { $_.Name -match 'AddUser|TryAdd|GetDeviceUser|SignIn|Device|Code' })) { Log ('  manager signature: ' + $sig.ToString()) }
-            }
-            if ($userType) {
-              Log ('Identity.User methods: ' + (($userType.GetMethods() | ForEach-Object { $_.Name } | Sort-Object -Unique) -join ', '))
-              Log ('Identity.User properties: ' + (($userType.GetProperties() | ForEach-Object { $_.Name } | Sort-Object -Unique) -join ', '))
-              foreach ($sig in ($userType.GetMethods() | Where-Object { $_.Name -match 'GetToken|GetMsaTicket|ResolveUserIssue' })) { Log ('  user signature: ' + $sig.ToString()) }
+              foreach ($sig in ($managerType.GetMethods() | Where-Object { $_.Name -match 'AddUser|TryAdd|GetDeviceUser' })) { Log ('  manager signature: ' + $sig.ToString()) }
             }
           } catch { Log ('GamePlatform identity type load failed: ' + (Describe-Error $_.Exception)) }
-          try {
-            if ($managerType -and $managerType.Assembly.Location) {
-              $dir = [IO.Path]::GetDirectoryName($managerType.Assembly.Location)
-              Log ('assembly directory exists: ' + (Test-Path $dir) + ' path=' + $dir)
-              Set-Location $dir
-              Log ('working directory set to assembly directory')
-            }
-          } catch { Log ('set working directory failed: ' + (Describe-Error $_.Exception)) }
-          try {
-            $pkgRoot = Join-Path $env:LOCALAPPDATA 'Packages\Microsoft.GamingApp_8wekyb3d8bbwe'
-            Log ('package data root exists: ' + (Test-Path $pkgRoot) + ' path=' + $pkgRoot)
-            foreach ($sub in 'LocalState','RoamingState','TempState','Settings','LocalCache') {
-              $p = Join-Path $pkgRoot $sub
-              Log ('  ' + $sub + ' exists: ' + (Test-Path $p))
-              if (-not (Test-Path $p)) { New-Item -ItemType Directory -Force -Path $p | Out-Null; Log ('  ' + $sub + ' created') }
-            }
-          } catch { Log ('package data directory check failed: ' + (Describe-Error $_.Exception)) }
           try {
             $winUserType = Get-WinRTType 'Windows.System.User' 'Windows'
             Log ('Windows.System.User type loaded: ' + ($null -ne $winUserType))
             if ($winUserType) {
-              foreach ($sig in ($winUserType.GetMethods() | Where-Object { $_.Name -eq 'FindAllAsync' })) { Log ('  FindAllAsync signature: ' + $sig.ToString()) }
               $findAll = $winUserType.GetMethods() | Where-Object { $_.Name -eq 'FindAllAsync' -and $_.GetParameters().Count -eq 0 } | Select-Object -First 1
               if ($findAll) {
                 $op = $findAll.Invoke($null, @())
+                Log ('FindAllAsync operation object null: ' + ($null -eq $op))
                 $r = Await-Op $op 15000
                 if ($r.Timeout) { Log 'Windows.System.User.FindAllAsync: TIMEOUT' }
                 else {
@@ -167,9 +149,9 @@ jobs:
               Log 'stage: calling TryAddDefaultUserSilentlyAsync'
               $op = $manager.TryAddDefaultUserSilentlyAsync()
               $r = Await-Op $op 30000
-              if ($r.Timeout) { Log 'TryAddDefaultUserSilentlyAsync: TIMEOUT after 30s - silent session did not complete' }
+              if ($r.Timeout) { Log 'TryAddDefaultUserSilentlyAsync: TIMEOUT after 30s' }
               else { Report-User 'TryAddDefaultUserSilentlyAsync' $r.Result }
-            } catch { Log ('TryAddDefaultUserSilentlyAsync failed: ' + (Describe-Error $_.Exception)); Log 'interpretation: no silent Xbox session available; sign-in would be required' }
+            } catch { Log ('TryAddDefaultUserSilentlyAsync failed: ' + (Describe-Error $_.Exception)) }
             try {
               Log 'stage: calling GetDeviceUserAsync'
               $op = $manager.GetDeviceUserAsync()
@@ -177,14 +159,39 @@ jobs:
               if ($r.Timeout) { Log 'GetDeviceUserAsync: TIMEOUT after 30s' }
               else { Report-User 'GetDeviceUserAsync' $r.Result }
             } catch { Log ('GetDeviceUserAsync failed: ' + (Describe-Error $_.Exception)) }
+          } else {
+            Log 'silent/device user probes skipped: XboxAuthManager could not be created, so AddUserWithTransferTokenAsync cannot be reached either'
           }
           try {
             $wacm = Get-WinRTType 'Windows.Security.Authentication.Web.Core.WebAuthenticationCoreManager' 'Windows'
-            if ($wacm) { Log ('WebAuthenticationCoreManager methods: ' + (($wacm.GetMethods() | ForEach-Object { $_.Name } | Sort-Object -Unique) -join ', ')) }
-            $asp = Get-WinRTType 'Windows.UI.ApplicationSettings.AccountsSettingsPane' 'Windows'
-            if ($asp) { Log ('AccountsSettingsPane methods: ' + (($asp.GetMethods() | ForEach-Object { $_.Name } | Sort-Object -Unique) -join ', ')) }
-          } catch { Log ('web auth reflection failed: ' + (Describe-Error $_.Exception)) }
-          Log 'note: no token was requested, no interactive sign-in was started, and no credentials were entered'
+            $ttr = Get-WinRTType 'Windows.Security.Authentication.Web.Core.WebAuthenticationTransferTokenRequest' 'Windows'
+            Log ('WebAuthenticationCoreManager type loaded: ' + ($null -ne $wacm))
+            Log ('WebAuthenticationTransferTokenRequest type loaded: ' + ($null -ne $ttr))
+            if ($ttr) {
+              foreach ($ctor in $ttr.GetConstructors()) { Log ('  transfer request ctor: ' + $ctor.ToString()) }
+              Log ('  transfer request properties: ' + (($ttr.GetProperties() | ForEach-Object { $_.Name } | Sort-Object -Unique) -join ', '))
+            }
+            if ($wacm) {
+              foreach ($sig in ($wacm.GetMethods() | Where-Object { $_.Name -match 'TransferToken|GetTokenSilently' })) { Log ('  WAM signature: ' + $sig.ToString()) }
+              $addAcct = $wacm.GetMethods() | Where-Object { $_.Name -eq 'AddAccountWithTransferTokenAsync' } | Select-Object -First 1
+              if ($addAcct) {
+                Log 'stage: calling WAM AddAccountWithTransferTokenAsync with INVALID placeholder (formal probe only, no account)'
+                $op = $addAcct.Invoke($null, @('invalid-placeholder-not-a-real-token'))
+                Log ('WAM operation object null: ' + ($null -eq $op))
+                $r = Await-Op $op 30000
+                if ($r.Timeout) { Log 'WAM AddAccountWithTransferTokenAsync placeholder: TIMEOUT' }
+                else {
+                  $res = $r.Result
+                  Log ('WAM placeholder result type=' + $res.GetType().FullName)
+                  foreach ($prop in 'Status','ErrorCode','ErrorMessage','ResponseStatus','ResponseErrorDetail') {
+                    $p = $res.GetType().GetProperty($prop)
+                    if ($p) { Log ('  ' + $prop + '=' + $p.GetValue($res, $null)) }
+                  }
+                }
+              } else { Log 'WAM AddAccountWithTransferTokenAsync NOT found via reflection' }
+            }
+          } catch { Log ('WAM transfer token formal probe failed: ' + (Describe-Error $_.Exception)) }
+          Log 'note: no real token was used, no interactive sign-in was started, and no credentials were entered'
           Log 'DONE'
           [Environment]::Exit(0)
           '@
@@ -212,5 +219,3 @@ jobs:
           }
           $w = Get-Command winget -ErrorAction SilentlyContinue
           if ($w) { "winget found: $($w.Source)"; winget --version } else { 'winget NOT found' }
-          $cmd = Get-Command Invoke-CommandInDesktopPackage -ErrorAction SilentlyContinue
-          if ($cmd) { 'Invoke-CommandInDesktopPackage available' } else { 'Invoke-CommandInDesktopPackage NOT available' }
