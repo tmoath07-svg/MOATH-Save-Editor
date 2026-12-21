@@ -556,7 +556,7 @@ enum SaveEngine {
               decodedEnd > headerSize, decodedEnd - headerSize <= maxJSAV else {
             throw fail("أحجام ASAV في الرأس غير صالحة")
         }
-        let covered = Array(raw[..<end - trailerSize])
+        let covered = Array(raw[..<(end - trailerSize)])
         let trailer = Array(raw[end - trailerSize..<end])
         guard saveTrailer(keys: keys, covered: covered) == trailer else {
             throw fail("ذيل سلامة ASAV لا يطابق: الملف تالف أو المفاتيح خاطئة")
