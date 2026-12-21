@@ -643,7 +643,7 @@ enum SaveEngine {
         for (lo, hi) in [(0x10, 0x18), (0x24, 0x124), (0x18, 0x1C), (0x1C, 0x20), (0x20, 0x24), (0x08, 0x0C)] {
 
 enum MoneyEditor {
-    static func scan(jsav: Data) throws -> MoneyState { MoneyState() }
+    static func scan(jsav: Data) throws -> MoneyState { MoneyState(luciaCash: 0, jasonCash: 0, luciaBank: 0, jasonBank: 0, luciaSavings: 0, jasonSavings: 0, bankCapacity: 0, savingsCapacity: 0) }
     static func apply(jsav: Data, target: MoneyState) throws -> Data { jsav }
 }
 extension SaveEngine { static func selfTest() -> [String] { ["stub"] } }
