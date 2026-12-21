@@ -5,14 +5,14 @@ import Security
 
 // MARK: - الأنواع العامة
 
-struct XboxSession {
+struct XboxSession: Sendable {
     let uhs: String
     let xuid: String
     let gamertag: String
     let xstsToken: String
 }
 
-struct SaveContainer: Identifiable {
+struct SaveContainer: Identifiable, Sendable {
     let id: String          // fileName
     let displayName: String
     let size: Int
@@ -20,7 +20,7 @@ struct SaveContainer: Identifiable {
     let clientFileTime: String?
 }
 
-struct DownloadedSave {
+struct DownloadedSave: Sendable {
     let container: SaveContainer
     let atoms: [String: Data]       // name -> bytes
     let manifest: [String: String]  // name -> atomGUID (عارٍ، بدون ",binary")

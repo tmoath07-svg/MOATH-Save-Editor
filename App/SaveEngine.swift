@@ -14,7 +14,7 @@ import CommonCrypto
 
 // MARK: - الأنواع العامة
 
-struct SaveKeys {
+struct SaveKeys: Sendable {
     let key: Data
     let counter: Data
     let inner: [UInt32]
@@ -30,7 +30,7 @@ enum SaveEngineError: Error, LocalizedError {
     }
 }
 
-struct MoneyState {
+struct MoneyState: Sendable {
     var luciaCash: Int
     var jasonCash: Int
     var luciaBank: Int

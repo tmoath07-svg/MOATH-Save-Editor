@@ -36,6 +36,7 @@ private enum EditorTab: String, CaseIterable, Identifiable {
 
 // MARK: - الشاشة الرئيسية
 
+@MainActor
 struct ContentView: View {
     @StateObject private var xbox = XboxClient()
     @StateObject private var diag = DiagLog.shared
