@@ -354,6 +354,12 @@ final class XboxClient: ObservableObject {
 
     private func exchangeForXSTS(accessToken: String) async throws -> XboxSession {
         let deviceToken = try await fetchDeviceToken()
+        // فرضية 2016 القابلة للاختبار: سلسلتنا السابقة بلا TitleToken.
+        // SISU يصدر User+Title+Authorization في رد واحد مربوطاً بنفس PoP.
+        if let sisu = try? await fetchSISUSession(accessToken: accessToken, deviceToken: deviceToken) {
+            return sisu
+        }
+        log.log("auth-sisu", "تعذّر SISU، رجوع لسلسلة User+Device+XSTS السابقة")
         let userToken = try await fetchUserToken(accessToken: accessToken)
 
         statusText = "جارٍ الحصول على جلسة Xbox…"
@@ -390,8 +396,47 @@ final class XboxClient: ObservableObject {
             throw XboxError.message("رد XSTS ناقص (لا توكن أو لا مطالبات عرض)")
         }
         let gamertag = (first["gtg"] as? String) ?? ""
-        log.log("auth-xsts", "تم الحصول على جلسة XSTS")
+        log.log("auth-xsts", "تم الحصول على جلسة XSTS؛ claim sections=[\(claims.keys.sorted().joined(separator: ","))]")
         return XboxSession(uhs: uhs, xuid: xuid, gamertag: gamertag, xstsToken: token)
+    }
+
+
+    private func fetchSISUSession(accessToken: String, deviceToken: String) async throws -> XboxSession {
+        statusText = "جارٍ الحصول على جلسة Xbox عبر SISU…"
+        let key = try proofOfPossessionKey()
+        let body: [String: Any] = [
+            "AccessToken": "t=\(accessToken)",
+            "AppId": clientID,
+            "DeviceToken": deviceToken,
+            "Sandbox": "RETAIL",
+            "UseModernGamertag": true,
+            "SiteName": "user.auth.xboxlive.com",
+            "RelyingParty": "http://xboxlive.com",
+            "ProofKey": try proofKeyJWK(key)
+        ]
+        let result = try await postJSON(
+            stage: "auth-sisu",
+            urlString: "https://sisu.xboxlive.com/authorize",
+            body: body,
+            extraHeaders: ["x-xbl-contract-version": "1"],
+            signWithAuthorization: ""
+        )
+        try requireSuccess(stage: "auth-sisu", result: result)
+        guard let json = parseObject(result.data),
+              let auth = json["AuthorizationToken"] as? [String: Any],
+              let token = auth["Token"] as? String, !token.isEmpty,
+              let claims = auth["DisplayClaims"] as? [String: Any],
+              let xui = claims["xui"] as? [[String: Any]], let first = xui.first,
+              let uhs = first["uhs"] as? String, !uhs.isEmpty,
+              let xuid = first["xid"] as? String, !xuid.isEmpty else {
+            throw XboxError.message("رد SISU ناقص (لا AuthorizationToken أو مطالبات)")
+        }
+        let claimKeys = claims.keys.sorted().joined(separator: ",")
+        let xti = claims["xti"] as? [String: Any]
+        let xdi = claims["xdi"] as? [String: Any]
+        log.log("auth-sisu", "نجح SISU؛ claim sections=[\(claimKeys)] tid=\(xti?["tid"] ?? "none") dty=\(xdi?["dty"] ?? "none")")
+        return XboxSession(uhs: uhs, xuid: xuid,
+                           gamertag: (first["gtg"] as? String) ?? "", xstsToken: token)
     }
 
     private func xstsErrorMessage(_ xerr: Int64) -> String {
@@ -417,10 +462,10 @@ final class XboxClient: ObservableObject {
             "TokenType": "JWT",
             "Properties": [
                 "AuthMethod": "ProofOfPossession",
-                "Id": "{\(UUID().uuidString.lowercased())}",
+                "Id": "{\(stableDeviceUUID(account: "device-id"))}",
                 "DeviceType": "Win32",
-                "SerialNumber": "{\(UUID().uuidString.lowercased())}",
-                "Version": "0.0.0",
+                "SerialNumber": "{\(stableDeviceUUID(account: "device-serial"))}",
+                "Version": "10.0.19042",
                 "ProofKey": try proofKeyJWK(key)
             ]
         ]
@@ -437,6 +482,17 @@ final class XboxClient: ObservableObject {
             throw XboxError.message("رد DeviceToken ناقص من الخادم")
         }
         return token
+    }
+
+
+    private func stableDeviceUUID(account: String) -> String {
+        if let data = KeychainStore.get(account: account),
+           let value = String(data: data, encoding: .utf8), UUID(uuidString: value) != nil {
+            return value.lowercased()
+        }
+        let value = UUID().uuidString.lowercased()
+        _ = KeychainStore.set(Data(value.utf8), account: account)
+        return value
     }
 
     private func fetchUserToken(accessToken: String) async throws -> String {
