@@ -107,32 +107,15 @@ jobs:
             $userType = Get-WinRTType 'Microsoft.GamePlatform.Services.Identity.User' 'Microsoft.GamePlatform.Services'
             $authResultType = Get-WinRTType 'Microsoft.GamePlatform.Services.Identity.AuthResult' 'Microsoft.GamePlatform.Services'
             Log ('XboxAuthManager type loaded: ' + ($null -ne $managerType))
-            Log ('Identity.User type loaded: ' + ($null -ne $userType))
             Log ('Identity.AuthResult type loaded: ' + ($null -ne $authResultType))
-            if ($authResultType) { Log ('AuthResult properties: ' + (($authResultType.GetProperties() | ForEach-Object { $_.Name } | Sort-Object -Unique) -join ', ')) }
+            if ($authResultType) {
+              Log ('AuthResult properties: ' + (($authResultType.GetProperties() | ForEach-Object { $_.Name } | Sort-Object -Unique) -join ', '))
+              Log ('AuthResult fields: ' + (($authResultType.GetFields() | ForEach-Object { $_.Name } | Sort-Object -Unique) -join ', '))
+            }
             if ($managerType) {
-              Log ('XboxAuthManager methods: ' + (($managerType.GetMethods() | ForEach-Object { $_.Name } | Sort-Object -Unique) -join ', '))
               foreach ($sig in ($managerType.GetMethods() | Where-Object { $_.Name -match 'AddUser|TryAdd|GetDeviceUser' })) { Log ('  manager signature: ' + $sig.ToString()) }
             }
           } catch { Log ('GamePlatform identity type load failed: ' + (Describe-Error $_.Exception)) }
-          try {
-            $winUserType = Get-WinRTType 'Windows.System.User' 'Windows'
-            Log ('Windows.System.User type loaded: ' + ($null -ne $winUserType))
-            if ($winUserType) {
-              $findAll = $winUserType.GetMethods() | Where-Object { $_.Name -eq 'FindAllAsync' -and $_.GetParameters().Count -eq 0 } | Select-Object -First 1
-              if ($findAll) {
-                $op = $findAll.Invoke($null, @())
-                Log ('FindAllAsync operation object null: ' + ($null -eq $op))
-                $r = Await-Op $op 15000
-                if ($r.Timeout) { Log 'Windows.System.User.FindAllAsync: TIMEOUT' }
-                else {
-                  $users = @($r.Result)
-                  Log ('Windows.System.User count: ' + $users.Count)
-                  foreach ($u in $users) { Log ('  user AuthenticationStatus=' + $u.AuthenticationStatus + ' Type=' + $u.Type) }
-                }
-              } else { Log 'Windows.System.User.FindAllAsync() parameterless overload NOT found via reflection' }
-            }
-          } catch { Log ('Windows.System.User probe failed: ' + (Describe-Error $_.Exception)) }
           $manager = $null
           try {
             if ($managerType -and $initType) {
@@ -152,15 +135,8 @@ jobs:
               if ($r.Timeout) { Log 'TryAddDefaultUserSilentlyAsync: TIMEOUT after 30s' }
               else { Report-User 'TryAddDefaultUserSilentlyAsync' $r.Result }
             } catch { Log ('TryAddDefaultUserSilentlyAsync failed: ' + (Describe-Error $_.Exception)) }
-            try {
-              Log 'stage: calling GetDeviceUserAsync'
-              $op = $manager.GetDeviceUserAsync()
-              $r = Await-Op $op 30000
-              if ($r.Timeout) { Log 'GetDeviceUserAsync: TIMEOUT after 30s' }
-              else { Report-User 'GetDeviceUserAsync' $r.Result }
-            } catch { Log ('GetDeviceUserAsync failed: ' + (Describe-Error $_.Exception)) }
           } else {
-            Log 'silent/device user probes skipped: XboxAuthManager could not be created, so AddUserWithTransferTokenAsync cannot be reached either'
+            Log 'silent/device/transfer user probes skipped: XboxAuthManager could not be created, so AddUserWithTransferTokenAsync cannot be reached'
           }
           try {
             $wacm = Get-WinRTType 'Windows.Security.Authentication.Web.Core.WebAuthenticationCoreManager' 'Windows'
@@ -172,11 +148,26 @@ jobs:
               Log ('  transfer request properties: ' + (($ttr.GetProperties() | ForEach-Object { $_.Name } | Sort-Object -Unique) -join ', '))
             }
             if ($wacm) {
-              foreach ($sig in ($wacm.GetMethods() | Where-Object { $_.Name -match 'TransferToken|GetTokenSilently' })) { Log ('  WAM signature: ' + $sig.ToString()) }
+              foreach ($sig in ($wacm.GetMethods() | Where-Object { $_.Name -match 'TransferToken|GetTokenSilently|FindSystemAccountProvider|FindAccountProvider' })) { Log ('  WAM signature: ' + $sig.ToString()) }
+              $findProvider = $wacm.GetMethods() | Where-Object { $_.Name -eq 'FindSystemAccountProviderAsync' -and $_.GetParameters().Count -eq 0 } | Select-Object -First 1
+              $provider = $null
+              if ($findProvider) {
+                Log 'stage: calling FindSystemAccountProviderAsync'
+                $op = $findProvider.Invoke($null, @())
+                $r = Await-Op $op 30000
+                if ($r.Timeout) { Log 'FindSystemAccountProviderAsync: TIMEOUT' }
+                else {
+                  $provider = $r.Result
+                  Log ('system account provider null: ' + ($null -eq $provider))
+                  if ($provider) { Log ('provider Id=' + $provider.Id + ' DisplayName=' + $provider.DisplayName) }
+                }
+              } else { Log 'FindSystemAccountProviderAsync parameterless overload NOT found' }
               $addAcct = $wacm.GetMethods() | Where-Object { $_.Name -eq 'AddAccountWithTransferTokenAsync' } | Select-Object -First 1
-              if ($addAcct) {
-                Log 'stage: calling WAM AddAccountWithTransferTokenAsync with INVALID placeholder (formal probe only, no account)'
-                $op = $addAcct.Invoke($null, @('invalid-placeholder-not-a-real-token'))
+              if ($addAcct -and $ttr -and $provider) {
+                Log 'stage: building WebAuthenticationTransferTokenRequest with INVALID placeholder (formal probe only, no account)'
+                $req = [Activator]::CreateInstance($ttr, [object[]]@($provider, 'invalid-placeholder-not-a-real-token'))
+                Log ('transfer request created, TransferToken length=' + $req.TransferToken.Length)
+                $op = $addAcct.Invoke($null, @($req))
                 Log ('WAM operation object null: ' + ($null -eq $op))
                 $r = Await-Op $op 30000
                 if ($r.Timeout) { Log 'WAM AddAccountWithTransferTokenAsync placeholder: TIMEOUT' }
@@ -188,7 +179,7 @@ jobs:
                     if ($p) { Log ('  ' + $prop + '=' + $p.GetValue($res, $null)) }
                   }
                 }
-              } else { Log 'WAM AddAccountWithTransferTokenAsync NOT found via reflection' }
+              } else { Log 'WAM placeholder redemption skipped: provider/request unavailable' }
             }
           } catch { Log ('WAM transfer token formal probe failed: ' + (Describe-Error $_.Exception)) }
           Log 'note: no real token was used, no interactive sign-in was started, and no credentials were entered'
