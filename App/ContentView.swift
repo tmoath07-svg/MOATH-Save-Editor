@@ -524,12 +524,10 @@ struct ContentView: View {
             HStack {
                 Text("ضبط الساعة").font(.subheadline.weight(.semibold))
                 Spacer()
-                Picker("الساعة", selection: Binding(
-                    get: { featureOptions.worldHour ?? -1 },
-                    set: { featureOptions.worldHour = $0 < 0 ? nil : $0 })) {
-                    Text("بدون تغيير").tag(-1)
+                Picker("الساعة", selection: $featureOptions.worldHour) {
+                    Text("بدون تغيير").tag(nil as Int?)
                     ForEach(0..<24, id: \.self) { h in
-                        Text(String(format: "%02d:00", h)).tag(h)
+                        Text(String(format: "%02d:00", h)).tag(h as Int?)
                     }
                 }
                 .pickerStyle(.menu)
