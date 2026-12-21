@@ -137,13 +137,12 @@ final class XboxClient: ObservableObject {
     @Published var busy: Bool = false
     @Published var statusText: String = "غير مسجّل الدخول"
 
-    // هوية Xbox App على Win32 كما في مكتبات XAL المفتوحة (app_params
-    // APP_XBOX + client_params CLIENT_WINDOWS). عميل Minecraft Bedrock
-    // Win32 السابق (0000000040159362) متقاعد عند SISU: /authorize رد 401
-    // لأننا أيضاً تخطينا خطوة /authenticate وإنشاء SessionId.
-    private let clientID = "000000004c12ae6f"
-    private let expectedTitleID = "328178078"
-    private let redirectURI = "ms-xal-000000004c12ae6f://auth"
+    // هوية Minecraft Java على Win32 كما في prismarine-auth (Titles.
+    // MinecraftJava + deviceType Win32، تدفق sisu مثبت هناك). العميل
+    // السابق 000000004c12ae6f هو XboxAppIOS ويتطلب DeviceType=iOS؛
+    // خلطه مع Win32 جعل SISU authorize يرد 401 رغم اكتمال OAuth.
+    private let clientID = "00000000402b5328"
+    private let redirectURI = "ms-xal-00000000402b5328://auth"
     private let deviceVersion = "10.0.22621.4196"
     private let xalUA = "XAL GRTS 2024.02.20240220.000"
     private let scope = "service::user.auth.xboxlive.com::MBI_SSL"
@@ -151,7 +150,7 @@ final class XboxClient: ObservableObject {
     private let pfn = "RockstarGamesInc.28872443D20A7_k2ss7vbb13xte"
     private let browserUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 
-    private let refreshTokenAccount = "refresh-token-xboxapp-v3"  // refresh مربوط بالعميل؛ القديم لعميل Android
+    private let refreshTokenAccount = "refresh-token-mcjava-win32-v4"  // refresh مربوط بالعميل؛ القديم لعميل Android
     private let popKeyAccount = "pop-p256-private-raw"
     private let pendingLockDefaultsKey = "xbox.pendingLockExt.v1"
 
@@ -440,15 +439,20 @@ final class XboxClient: ObservableObject {
             "AppId": clientID,
             "DeviceToken": deviceToken,
             "Sandbox": "RETAIL",
+            "UseModernGamertag": true,
             "SiteName": "user.auth.xboxlive.com",
+            "RelyingParty": "http://xboxlive.com",
             "ProofKey": try proofKeyJWK(key)
         ]
         if let sessionID { body["SessionId"] = sessionID }
+        // xal/xcloud/prismarine لا ترسل x-xbl-contract-version إلى
+        // /authorize (فقط MS-CV)؛ إرسالها عندنا كان فرقاً عن المرجع.
+        log.log("auth-sisu", "طلب authorize حقول=[\(body.keys.sorted().joined(separator: ","))] ترويسات=[Accept,Content-Type,MS-CV,Signature,User-Agent] sessionId=\(sessionID != nil)")
         let result = try await postJSON(
             stage: "auth-sisu",
             urlString: "https://sisu.xboxlive.com/authorize",
             body: body,
-            extraHeaders: ["x-xbl-contract-version": "1"],
+            extraHeaders: ["MS-CV": makeMSCV()],
             signWithAuthorization: ""
         )
         try requireSuccess(stage: "auth-sisu", result: result)
@@ -465,7 +469,7 @@ final class XboxClient: ObservableObject {
         let hasTitle = json["TitleToken"] != nil
         let hasUser = json["UserToken"] != nil
         let titleSummary = ((json["TitleToken"] as? [String: Any])?["DisplayClaims"] as? [String: Any]).map(claimsSummary) ?? "none"
-        log.log("auth-sisu", "نجح SISU؛ topKeys=[\(json.keys.sorted().joined(separator: ","))] hasTitleToken=\(hasTitle) hasUserToken=\(hasUser) expectedTid=\(expectedTitleID) authClaims{\(summary)} titleClaims{\(titleSummary)}")
+        log.log("auth-sisu", "نجح SISU؛ topKeys=[\(json.keys.sorted().joined(separator: ","))] hasTitleToken=\(hasTitle) hasUserToken=\(hasUser) authClaims{\(summary)} titleClaims{\(titleSummary)}")
         return XboxSession(uhs: uhs, xuid: xuid,
                            gamertag: (first["gtg"] as? String) ?? "", xstsToken: token,
                            identitySummary: "sisu titleToken=\(hasTitle) auth{\(summary)} title{\(titleSummary)}")
@@ -483,7 +487,6 @@ final class XboxClient: ObservableObject {
         statusText = "جارٍ بدء جلسة SISU…"
         let authBody: [String: Any] = [
             "AppId": clientID,
-            "TitleId": expectedTitleID,
             "RedirectUri": redirectURI,
             "DeviceToken": deviceToken,
             "Sandbox": "RETAIL",
@@ -623,21 +626,27 @@ final class XboxClient: ObservableObject {
 
     /// TitleToken منفصل (XAST) كما في XAL get_title_token.
     private func fetchTitleToken(accessToken: String, deviceToken: String) async throws -> String {
+        let key = try proofOfPossessionKey()
+        // XboxAuthNet/prismarine تضع ProofKey داخل Properties؛ غيابها
+        // عندنا مرشح لرد 403 {} من title/authenticate.
+        let props: [String: Any] = [
+            "AuthMethod": "RPS",
+            "DeviceToken": deviceToken,
+            "SiteName": "user.auth.xboxlive.com",
+            "RpsTicket": "t=\(accessToken)",
+            "ProofKey": try proofKeyJWK(key)
+        ]
         let body: [String: Any] = [
             "RelyingParty": "http://auth.xboxlive.com",
             "TokenType": "JWT",
-            "Properties": [
-                "AuthMethod": "RPS",
-                "DeviceToken": deviceToken,
-                "SiteName": "user.auth.xboxlive.com",
-                "RpsTicket": "t=\(accessToken)"
-            ]
+            "Properties": props
         ]
+        log.log("auth-title", "طلب title حقول=[\(body.keys.sorted().joined(separator: ","))] properties=[\(props.keys.sorted().joined(separator: ","))] ترويسات=[Accept,Content-Type,MS-CV,Signature,User-Agent,x-xbl-contract-version]")
         let result = try await postJSON(
             stage: "auth-title",
             urlString: "https://title.auth.xboxlive.com/title/authenticate",
             body: body,
-            extraHeaders: ["x-xbl-contract-version": "1"],
+            extraHeaders: ["x-xbl-contract-version": "1", "MS-CV": makeMSCV()],
             signWithAuthorization: ""
         )
         try requireSuccess(stage: "auth-title", result: result)
@@ -694,9 +703,8 @@ final class XboxClient: ObservableObject {
             "TokenType": "JWT",
             "Properties": [
                 "AuthMethod": "ProofOfPossession",
-                "Id": "{\(stableDeviceUUID(account: "device-id"))}",
+                "Id": stableDeviceUUID(account: "device-id"),
                 "DeviceType": "Win32",
-                "SerialNumber": "{\(stableDeviceUUID(account: "device-serial"))}",
                 "Version": deviceVersion,
                 "ProofKey": try proofKeyJWK(key)
             ]
@@ -1405,10 +1413,11 @@ final class XboxClient: ObservableObject {
             throw XboxError.message("لا توجد ملفات معدلة للرفع")
         }
         let session = try requireSession()
-        // لا رفع بهوية ناقصة: SISU/TitleToken لازم يثبت tid العنوان.
-        guard session.identitySummary.contains("tid=\(expectedTitleID)") else {
+        // لا رفع بهوية ناقصة: لازم TitleToken وجهاز Win32 في claims.
+        guard session.identitySummary.contains("titleToken=true"),
+              session.identitySummary.contains("dty=Win32") else {
             log.log("upload", "مُنع الرفع: هوية الجلسة ناقصة (\(session.identitySummary))؛ سجّل خروج ودخول لتدفق SISU الكامل")
-            throw XboxError.message("هوية تسجيل الدخول ناقصة (لا TitleToken بعنوان Xbox App)، سجّل الخروج ثم الدخول من جديد قبل الرفع")
+            throw XboxError.message("هوية تسجيل الدخول ناقصة (لا TitleToken أو الجهاز ليس Win32)، سجّل الخروج ثم الدخول من جديد قبل الرفع")
         }
         busy = true
         defer { busy = false }

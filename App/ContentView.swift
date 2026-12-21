@@ -146,7 +146,7 @@ struct ContentView: View {
                 Task { await uploadModified() }
             }
         } message: {
-            Text("الرفع المباشر من الجوال كان يُرفض برمز 2016؛ هذه النسخة تدخل بتدفق SISU الكامل بهوية Xbox App على Win32 (جلسة + TitleToken). جرّب الرفع، وإن فشل أرسل أسطر auth-sisu وauth-title وlock من سجل التشخيص.\n\nإن نجح الرفع فسيستبدل التخزينة على Xbox؛ أغلق اللعبة على الكونسول أولاً.")
+            Text("الرفع المباشر من الجوال كان يُرفض برمز 2016؛ هذه النسخة تدخل بتدفق SISU الكامل بهوية Minecraft Java على Win32 (جلسة + TitleToken). جرّب الرفع، وإن فشل أرسل أسطر auth-sisu وauth-title وlock من سجل التشخيص.\n\nإن نجح الرفع فسيستبدل التخزينة على Xbox؛ أغلق اللعبة على الكونسول أولاً.")
         }
     }
 
@@ -801,7 +801,7 @@ struct ContentView: View {
         VStack(alignment: .leading, spacing: 12) {
             featureInfo([
                 "2016: Xbox يرفض كتابة Connected Storage من هذا العميل بسياسة منصة.",
-                "هذه النسخة: تدفق SISU كامل (authenticate ثم OAuth ثم authorize مع SessionId) بهوية Xbox App Win32؛ الحكم تجربة الرفع وسجل claims.",
+                "هذه النسخة: تدفق SISU كامل (authenticate ثم OAuth ثم authorize مع SessionId) بهوية Minecraft Java Win32؛ الحكم تجربة الرفع وسجل claims.",
                 "تجربة SISU/TitleToken مدمجة في تسجيل الدخول؛ سجل التشخيص يبين claim sections وtid/dty دون توكنات.",
                 "احتفظ بالنسخة الاحتياطية الأصلية ولا تستبدل حاوية مختلفة."
             ])
