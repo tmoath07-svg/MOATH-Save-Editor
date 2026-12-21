@@ -157,6 +157,10 @@ final class XboxClient: ObservableObject {
 
     private let urlSession: URLSession
     private var popKey: P256.Signing.PrivateKey?
+    /// مرجع قوي لجلسة نافذة الدخول: ASWebAuthenticationSession يجب أن
+    /// تبقى حية حتى completion، وإلا ألغاها النظام فور خروج الدالة
+    /// وأُغلقت النافذة تلقائياً بعد ثوانٍ (سبب إغلاق بناء #32).
+    private var activeWebAuthSession: ASWebAuthenticationSession?
 
     init() {
         let config = URLSessionConfiguration.ephemeral
@@ -486,7 +490,11 @@ final class XboxClient: ObservableObject {
             "TokenType": "code",
             "Offers": [scope],
             "Query": [
-                "display": "none",
+                // display=none يعني دخولاً صامتاً: الخادم يعيد التوجيه
+                // فوراً بـaccess_denied إن لم توجد جلسة صالحة، فتُغلق
+                // النافذة بعد ثوانٍ دون أن يرى المستخدم صفحة الدخول.
+                // التفاعلي الصحيح كما في تدفقات XAL هو touch.
+                "display": "touch",
                 "code_challenge": challenge,
                 "code_challenge_method": "S256",
                 "state": state
@@ -508,12 +516,26 @@ final class XboxClient: ObservableObject {
         }
         log.log("auth-sisu-authenticate", "بدأت جلسة SISU؛ بانتظار دخول مايكروسوفت داخل التطبيق")
         statusText = "سجّل الدخول في نافذة مايكروسوفت…"
-        let callback = try await webAuthSession(url: redirectURL)
+        let callback: URL
+        do {
+            callback = try await webAuthSession(url: redirectURL)
+        } catch {
+            // مسار بديل واضح: نافذة الدخول فشلت/أُغلقت، نكمل برمز
+            // الجهاز (نفس العميل) ثم SISU authorize مع SessionId.
+            log.log("auth-web", "فشلت نافذة الدخول (\(error.localizedDescription))، التحويل لرمز الجهاز كمسار بديل")
+            statusText = "تعذّرت نافذة الدخول، أكمل برمز الجهاز المعروض"
+            let accessToken = try await deviceCodeFlow()
+            return try await exchangeForXSTS(accessToken: accessToken, sisuSessionID: sessionID)
+        }
         guard let components = URLComponents(url: callback, resolvingAgainstBaseURL: false),
               let code = components.queryItems?.first(where: { $0.name == "code" })?.value, !code.isEmpty else {
-            let err = URLComponents(url: callback, resolvingAgainstBaseURL: false)?
-                .queryItems?.first(where: { $0.name == "error" })?.value ?? "unknown"
-            throw XboxError.message("لم يصل رمز OAuth من مايكروسوفت (\(err))")
+            let items = URLComponents(url: callback, resolvingAgainstBaseURL: false)?.queryItems
+            let err = items?.first(where: { $0.name == "error" })?.value ?? "unknown"
+            let desc = items?.first(where: { $0.name == "error_description" })?.value ?? ""
+            log.log("auth-web", "رجع callback من الخادم بلا رمز: error=\(err) description=\(String(desc.prefix(160))) — تحويل لرمز الجهاز كمسار بديل")
+            statusText = "رفض الخادم نافذة الدخول (\(err))، أكمل برمز الجهاز المعروض"
+            let accessToken = try await deviceCodeFlow()
+            return try await exchangeForXSTS(accessToken: accessToken, sisuSessionID: sessionID)
         }
         if let returnedState = components.queryItems?.first(where: { $0.name == "state" })?.value,
            returnedState != state {
@@ -542,28 +564,59 @@ final class XboxClient: ObservableObject {
     }
 
     /// نافذة دخول مايكروسوفت داخل التطبيق تلتقط redirect بـscheme XAL.
+    /// ASWebAuthenticationSession لا تحتاج تسجيل scheme في Info.plist
+    /// (النظام يعترض callbackURLScheme بنفسه)، لكنها تحتاج مرجعاً قوياً
+    /// طوال عمرها: متغير محلي يُحرَّر عند خروج الدالة فيلغي النظام
+    /// الجلسة وتُغلق النافذة تلقائياً — نحتفظ بها في activeWebAuthSession.
     private func webAuthSession(url: URL) async throws -> URL {
         let scheme = "ms-xal-\(clientID)"
+        let started = Date()
+        log.log("auth-web", "فتح نافذة الدخول؛ callbackScheme=\(scheme) redirectURI=\(redirectURI) host=\(url.host ?? "?")")
         return try await withCheckedThrowingContinuation { continuation in
+            var resumed = false
+            func finish(_ result: Result<URL, Error>) {
+                guard !resumed else { return }
+                resumed = true
+                Task { @MainActor in self.activeWebAuthSession = nil }
+                continuation.resume(with: result)
+            }
             let session = ASWebAuthenticationSession(url: url, callbackURLScheme: scheme) { callbackURL, error in
+                let elapsed = String(format: "%.1f", Date().timeIntervalSince(started))
                 if let callbackURL {
-                    continuation.resume(returning: callbackURL)
+                    // سجل آمن: scheme/host/path وأسماء المعاملات فقط،
+                    // بلا قيم code/state.
+                    let items = URLComponents(url: callbackURL, resolvingAgainstBaseURL: false)?.queryItems ?? []
+                    let names = items.map(\.name).sorted().joined(separator: ",")
+                    let err = items.first(where: { $0.name == "error" })?.value ?? "none"
+                    Task { @MainActor in
+                        self.log.log("auth-web", "وصل callback بعد \(elapsed) ثانية: scheme=\(callbackURL.scheme ?? "?") host=\(callbackURL.host ?? "?") path=\(callbackURL.path) params=[\(names)] error=\(err)")
+                    }
+                    finish(.success(callbackURL))
                 } else if let error {
                     let ns = error as NSError
-                    if ns.domain == ASWebAuthenticationSessionErrorDomain,
-                       ns.code == ASWebAuthenticationSessionError.canceledLogin.rawValue {
-                        continuation.resume(throwing: XboxError.message("ألغيت تسجيل الدخول"))
+                    let canceled = ns.domain == ASWebAuthenticationSessionErrorDomain
+                        && ns.code == ASWebAuthenticationSessionError.canceledLogin.rawValue
+                    Task { @MainActor in
+                        self.log.log("auth-web", "انتهت النافذة بخطأ بعد \(elapsed) ثانية: domain=\(ns.domain) code=\(ns.code) canceledByUser=\(canceled) desc=\(String(ns.localizedDescription.prefix(160)))")
+                    }
+                    if canceled {
+                        finish(.failure(XboxError.message("أُغلقت نافذة الدخول (إلغاء من النظام أو المستخدم)")))
                     } else {
-                        continuation.resume(throwing: XboxError.message("فشلت نافذة الدخول: \(error.localizedDescription)"))
+                        finish(.failure(XboxError.message("فشلت نافذة الدخول: \(ns.domain) (\(ns.code)) \(ns.localizedDescription)")))
                     }
                 } else {
-                    continuation.resume(throwing: XboxError.message("نافذة الدخول انتهت بلا نتيجة"))
+                    Task { @MainActor in
+                        self.log.log("auth-web", "انتهت النافذة بلا callback ولا خطأ بعد \(elapsed) ثانية")
+                    }
+                    finish(.failure(XboxError.message("نافذة الدخول انتهت بلا نتيجة")))
                 }
             }
             session.presentationContextProvider = WebAuthPresenter.shared
             session.prefersEphemeralWebBrowserSession = false
+            activeWebAuthSession = session
             if !session.start() {
-                continuation.resume(throwing: XboxError.message("تعذّر فتح نافذة تسجيل الدخول"))
+                log.log("auth-web", "session.start() رجعت false؛ تعذّر عرض النافذة")
+                finish(.failure(XboxError.message("تعذّر فتح نافذة تسجيل الدخول")))
             }
         }
     }
