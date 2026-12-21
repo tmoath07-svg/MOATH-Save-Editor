@@ -591,7 +591,7 @@ final class XboxClient: ObservableObject {
                 }
                 return result
             } catch let error as XboxError {
-                if case .network(_, let code) = error, XboxError.isTransientNetwork(code), attempt < 4, stage != "auth-poll" {
+                if case .network(_, let code) = error, error.isTransientNetwork, attempt < 4, stage != "auth-poll" {
                     log.log(stage, "خطأ شبكة عابر \(code) محاولة \(attempt)/4، إعادة تلقائية")
                     statusText = "انقطع الاتصال لحظة، نعيد المحاولة تلقائياً…"
                     try await Task.sleep(nanoseconds: UInt64(attempt * 2) * 1_000_000_000)
