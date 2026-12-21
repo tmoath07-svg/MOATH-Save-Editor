@@ -61,7 +61,7 @@ enum XboxError: Error, LocalizedError {
                 text += " (\(code))"
             }
             if code == "2016" {
-                text += " — رفض سياسة منصة Xbox لكتابة Connected Storage من هذا العميل؛ تسجيل الخروج والدخول لن يصلحه. استخدم تصدير الحزمة والإرسال من Windows عبر Xbox app"
+                text += " — رفض سياسة منصة Xbox لكتابة Connected Storage من هذا العميل حتى بعد SISU وTitleToken؛ تسجيل الخروج والدخول لن يصلحه. استخدم تصدير الحزمة والإرسال من Windows موثوق عبر Xbox app / Save Garage"
                 return text
             }
             switch status {

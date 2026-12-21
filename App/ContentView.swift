@@ -146,7 +146,7 @@ struct ContentView: View {
                 Task { await uploadModified() }
             }
         } message: {
-            Text("الرفع المباشر من الجوال كان يُرفض برمز 2016؛ هذه النسخة تدخل بتدفق SISU الكامل بهوية Minecraft Java على Win32 (جلسة + TitleToken). جرّب الرفع، وإن فشل أرسل أسطر auth-sisu وauth-title وlock من سجل التشخيص.\n\nإن نجح الرفع فسيستبدل التخزينة على Xbox؛ أغلق اللعبة على الكونسول أولاً.")
+            Text("النتيجة المثبتة: حتى بعد SISU الكامل ووصول TitleToken، رفض Xbox أخذ قفل الكتابة برمز 2016 موقّعاً وغير موقّع. الرفع المباشر من الجوال محجوب بسياسة منصة، والزر أدناه فحص تجريبي فقط وليس وعداً بالنجاح.\n\nالخيار العملي: جهّز حزمة ZIP وارفعها من Windows موثوق عبر Xbox app / Save Garage. إن جرّبت الفحص ونجح فسيستبدل التخزينة؛ أغلق اللعبة على الكونسول أولاً.")
         }
     }
 
@@ -800,9 +800,9 @@ struct ContentView: View {
     private var fixTab: some View {
         VStack(alignment: .leading, spacing: 12) {
             featureInfo([
-                "2016: Xbox يرفض كتابة Connected Storage من هذا العميل بسياسة منصة.",
-                "هذه النسخة: تدفق SISU كامل (authenticate ثم OAuth ثم authorize مع SessionId) بهوية Minecraft Java Win32؛ الحكم تجربة الرفع وسجل claims.",
-                "تجربة SISU/TitleToken مدمجة في تسجيل الدخول؛ سجل التشخيص يبين claim sections وtid/dty دون توكنات.",
+                "2016 مثبت: SISU نجح ووصل TitleToken، ومع ذلك رُفض lock موقّعاً وغير موقّع بسياسة منصة.",
+                "وثائق Microsoft: Connected Storage يُقرأ من أي جهاز، ويُكتب من Xbox أو Windows 10 موثوق؛ لا API رسمي لاستبدال تخزينة مستخدم من الجوال.",
+                "البدائل مرتبة: Windows عند قريب/صديق مع Xbox app، ثم Windows سحابي موثوق تتحكم فيه، ثم تصدير ZIP من هنا للإرسال من Windows. وضع المطور ونقل الشبكة وCloud Gaming لا يمنحون استبدال تخزينة GTA.",
                 "احتفظ بالنسخة الاحتياطية الأصلية ولا تستبدل حاوية مختلفة."
             ])
             Button("تشغيل الفحص الذاتي") { runSelfTest() }.buttonStyle(PrimaryButtonStyle())
@@ -1075,7 +1075,7 @@ struct ContentView: View {
     private var uploadCard: some View {
         card(title: "إرسال التعديل إلى Xbox", icon: "square.and.arrow.up.fill") {
             VStack(alignment: .leading, spacing: 10) {
-                Text("القراءة والتنزيل يعملان من الجوال. الرفع كان يُرفض 2016 لأن SISU لم يكتمل أصلاً (401)؛ هذه النسخة بالتدفق الكامل، جرّب الرفع المباشر أولاً.")
+                Text("القراءة والتنزيل والتعديل تعمل من الجوال. الرفع المباشر محجوب مثبتاً برمز 2016 حتى بعد SISU وTitleToken؛ جهّز حزمة ZIP للإرسال من Windows موثوق عبر Xbox app / Save Garage.")
                     .font(.subheadline)
                     .foregroundStyle(Color.sgText.opacity(0.85))
                 Button {
@@ -1102,7 +1102,7 @@ struct ContentView: View {
                 Button {
                     showUploadConfirm = true
                 } label: {
-                    Text("الرفع المباشر من الجوال")
+                    Text("فحص الرفع المباشر (متوقع رفضه 2016)")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(SecondaryButtonStyle())
@@ -1413,7 +1413,7 @@ struct ContentView: View {
             let url = try writeExportPackage(package)
             exportURL = url
             diag.log("Export", "تم تجهيز حزمة معدلة: \(url.lastPathComponent)")
-            successText = "تم تجهيز الحزمة المعدلة. شارك ملف ZIP إلى PC وأرسله من Windows عبر Xbox app / Save Garage."
+            successText = "تم تجهيز الحزمة المعدلة. شارك ملف ZIP إلى Windows موثوق وأرسله عبر Xbox app / Save Garage؛ الرفع من الجوال محجوب 2016."
         } catch {
             showError("فشل تجهيز حزمة التخزينة المعدلة", error)
         }
