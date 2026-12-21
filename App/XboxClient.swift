@@ -2,6 +2,8 @@ import Foundation
 import Combine
 import CryptoKit
 import Security
+import AuthenticationServices
+import UIKit
 
 // MARK: - الأنواع العامة
 
@@ -135,20 +137,21 @@ final class XboxClient: ObservableObject {
     @Published var busy: Bool = false
     @Published var statusText: String = "غير مسجّل الدخول"
 
-    // هوية عميل متسقة: السابق 0000000048183522 هو Minecraft Android
-    // (TitleID 1739947436) بينما كنا نطلب DeviceType=Win32، فكانت هوية
-    // التوكن مختلطة المنصة. الحالية هوية Win32 الموثقة في مكتبات XAL
-    // المفتوحة: ClientID 0000000040159362 + TitleID 896928775 + Win32.
-    private let clientID = "0000000040159362"
-    private let expectedTitleID = "896928775"
-    private let deviceVersion = "10.0.25398.4909"
-    private let xalUA = "XAL Win32 2021.11.20220411.002"
+    // هوية Xbox App على Win32 كما في مكتبات XAL المفتوحة (app_params
+    // APP_XBOX + client_params CLIENT_WINDOWS). عميل Minecraft Bedrock
+    // Win32 السابق (0000000040159362) متقاعد عند SISU: /authorize رد 401
+    // لأننا أيضاً تخطينا خطوة /authenticate وإنشاء SessionId.
+    private let clientID = "000000004c12ae6f"
+    private let expectedTitleID = "328178078"
+    private let redirectURI = "ms-xal-000000004c12ae6f://auth"
+    private let deviceVersion = "10.0.22621.4196"
+    private let xalUA = "XAL GRTS 2024.02.20240220.000"
     private let scope = "service::user.auth.xboxlive.com::MBI_SSL"
     private let scid = "00000000-0000-0000-0000-00007952987a"
     private let pfn = "RockstarGamesInc.28872443D20A7_k2ss7vbb13xte"
     private let browserUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 
-    private let refreshTokenAccount = "refresh-token-win32-v2"  // refresh مربوط بالعميل؛ القديم لعميل Android
+    private let refreshTokenAccount = "refresh-token-xboxapp-v3"  // refresh مربوط بالعميل؛ القديم لعميل Android
     private let popKeyAccount = "pop-p256-private-raw"
     private let pendingLockDefaultsKey = "xbox.pendingLockExt.v1"
 
@@ -182,13 +185,19 @@ final class XboxClient: ObservableObject {
         }
         do {
             statusText = "جارٍ تسجيل الدخول…"
-            let accessToken: String
+            let newSession: XboxSession
             if let refreshed = await trySilentRefresh() {
-                accessToken = refreshed
+                // تجديد صامت: جرّب SISU authorize بلا جلسة أولاً، وإن رفض
+                // الخادم فالتدفق التفاعلي الكامل هو الطريق الموثق.
+                if let silent = try? await exchangeForXSTS(accessToken: refreshed, sisuSessionID: nil) {
+                    newSession = silent
+                } else {
+                    log.log("auth-sisu", "فشل SISU الصامت، بدء تدفق SISU التفاعلي الكامل")
+                    newSession = try await interactiveSISUFlow()
+                }
             } else {
-                accessToken = try await deviceCodeFlow()
+                newSession = try await interactiveSISUFlow()
             }
-            let newSession = try await exchangeForXSTS(accessToken: accessToken)
             session = newSession
             statusText = "مسجّل الدخول: \(newSession.gamertag)"
             log.log("auth", "اكتمل تسجيل الدخول (\(newSession.gamertag))")
@@ -360,25 +369,32 @@ final class XboxClient: ObservableObject {
 
     // MARK: تبادل التوكنات (Device / User / XSTS)
 
-    private func exchangeForXSTS(accessToken: String) async throws -> XboxSession {
+    private func exchangeForXSTS(accessToken: String, sisuSessionID: String?) async throws -> XboxSession {
         let deviceToken = try await fetchDeviceToken()
-        // فرضية 2016 القابلة للاختبار: سلسلتنا السابقة بلا TitleToken.
-        // SISU يصدر User+Title+Authorization في رد واحد مربوطاً بنفس PoP.
-        if let sisu = try? await fetchSISUSession(accessToken: accessToken, deviceToken: deviceToken) {
-            return sisu
+        do {
+            return try await fetchSISUSession(accessToken: accessToken, deviceToken: deviceToken, sessionID: sisuSessionID)
+        } catch {
+            log.log("auth-sisu", "تعذّر SISU authorize، تجربة مسار User+Title+Device المنفصل")
         }
-        log.log("auth-sisu", "تعذّر SISU، رجوع لسلسلة User+Device+XSTS السابقة")
         let userToken = try await fetchUserToken(accessToken: accessToken)
+        let titleToken = try? await fetchTitleToken(accessToken: accessToken, deviceToken: deviceToken)
+        if titleToken == nil {
+            log.log("auth-title", "تعذّر TitleToken أيضاً؛ الجلسة ستكون ناقصة الهوية والرفع سيُمنع")
+        }
 
         statusText = "جارٍ الحصول على جلسة Xbox…"
         let body: [String: Any] = [
             "RelyingParty": "http://xboxlive.com",
             "TokenType": "JWT",
-            "Properties": [
-                "SandboxId": "RETAIL",
-                "UserTokens": [userToken],
-                "DeviceToken": deviceToken
-            ]
+            "Properties": {
+                var props: [String: Any] = [
+                    "SandboxId": "RETAIL",
+                    "UserTokens": [userToken],
+                    "DeviceToken": deviceToken
+                ]
+                if let titleToken { props["TitleToken"] = titleToken }
+                return props
+            }()
         ]
         let result = try await postJSON(
             stage: "auth-xsts",
@@ -406,23 +422,24 @@ final class XboxClient: ObservableObject {
         let gamertag = (first["gtg"] as? String) ?? ""
         let summary = claimsSummary(claims)
         log.log("auth-xsts", "تم الحصول على جلسة XSTS؛ \(summary)")
-        return XboxSession(uhs: uhs, xuid: xuid, gamertag: gamertag, xstsToken: token, identitySummary: summary)
+        return XboxSession(uhs: uhs, xuid: xuid, gamertag: gamertag, xstsToken: token, identitySummary: "fallback titleToken=\(titleToken != nil) \(summary)")
     }
 
 
-    private func fetchSISUSession(accessToken: String, deviceToken: String) async throws -> XboxSession {
+    private func fetchSISUSession(accessToken: String, deviceToken: String, sessionID: String?) async throws -> XboxSession {
         statusText = "جارٍ الحصول على جلسة Xbox عبر SISU…"
         let key = try proofOfPossessionKey()
-        let body: [String: Any] = [
+        // صيغة XAL الدقيقة: بلا RelyingParty/UseModernGamertag، ومع
+        // SessionId القادم من /authenticate في التدفق التفاعلي.
+        var body: [String: Any] = [
             "AccessToken": "t=\(accessToken)",
             "AppId": clientID,
             "DeviceToken": deviceToken,
             "Sandbox": "RETAIL",
-            "UseModernGamertag": true,
             "SiteName": "user.auth.xboxlive.com",
-            "RelyingParty": "http://xboxlive.com",
             "ProofKey": try proofKeyJWK(key)
         ]
+        if let sessionID { body["SessionId"] = sessionID }
         let result = try await postJSON(
             stage: "auth-sisu",
             urlString: "https://sisu.xboxlive.com/authorize",
@@ -447,7 +464,137 @@ final class XboxClient: ObservableObject {
         log.log("auth-sisu", "نجح SISU؛ topKeys=[\(json.keys.sorted().joined(separator: ","))] hasTitleToken=\(hasTitle) hasUserToken=\(hasUser) expectedTid=\(expectedTitleID) authClaims{\(summary)} titleClaims{\(titleSummary)}")
         return XboxSession(uhs: uhs, xuid: xuid,
                            gamertag: (first["gtg"] as? String) ?? "", xstsToken: token,
-                           identitySummary: "sisu titleToken=\(hasTitle) \(summary)")
+                           identitySummary: "sisu titleToken=\(hasTitle) auth{\(summary)} title{\(titleSummary)}")
+    }
+
+    /// تدفق SISU الكامل كما تنفذه مكتبات XAL: DeviceToken ثم
+    /// /authenticate (AppId+TitleId+RedirectUri+PKCE) للحصول على
+    /// MsaOauthRedirect وX-SessionId، ثم OAuth داخل التطبيق، ثم
+    /// تبادل الكود، ثم /authorize مع SessionId.
+    private func interactiveSISUFlow() async throws -> XboxSession {
+        let deviceToken = try await fetchDeviceToken()
+        let verifier = base64URL(Data((0..<32).map { _ in UInt8.random(in: 0...255) }))
+        let challenge = base64URL(Data(SHA256.hash(data: Data(verifier.utf8))))
+        let state = UUID().uuidString
+        statusText = "جارٍ بدء جلسة SISU…"
+        let authBody: [String: Any] = [
+            "AppId": clientID,
+            "TitleId": expectedTitleID,
+            "RedirectUri": redirectURI,
+            "DeviceToken": deviceToken,
+            "Sandbox": "RETAIL",
+            "TokenType": "code",
+            "Offers": [scope],
+            "Query": [
+                "display": "none",
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+                "state": state
+            ]
+        ]
+        let authResult = try await postJSON(
+            stage: "auth-sisu-authenticate",
+            urlString: "https://sisu.xboxlive.com/authenticate",
+            body: authBody,
+            extraHeaders: ["x-xbl-contract-version": "1"],
+            signWithAuthorization: ""
+        )
+        try requireSuccess(stage: "auth-sisu-authenticate", result: authResult)
+        guard let authJSON = parseObject(authResult.data),
+              let redirect = authJSON["MsaOauthRedirect"] as? String,
+              let redirectURL = URL(string: redirect),
+              let sessionID = authResult.headers["x-sessionid"], !sessionID.isEmpty else {
+            throw XboxError.message("رد SISU authenticate ناقص (لا رابط دخول أو لا SessionId)")
+        }
+        log.log("auth-sisu-authenticate", "بدأت جلسة SISU؛ بانتظار دخول مايكروسوفت داخل التطبيق")
+        statusText = "سجّل الدخول في نافذة مايكروسوفت…"
+        let callback = try await webAuthSession(url: redirectURL)
+        guard let components = URLComponents(url: callback, resolvingAgainstBaseURL: false),
+              let code = components.queryItems?.first(where: { $0.name == "code" })?.value, !code.isEmpty else {
+            let err = URLComponents(url: callback, resolvingAgainstBaseURL: false)?
+                .queryItems?.first(where: { $0.name == "error" })?.value ?? "unknown"
+            throw XboxError.message("لم يصل رمز OAuth من مايكروسوفت (\(err))")
+        }
+        if let returnedState = components.queryItems?.first(where: { $0.name == "state" })?.value,
+           returnedState != state {
+            throw XboxError.message("حالة OAuth غير متطابقة، أعد تسجيل الدخول")
+        }
+        let tokenResult = try await postForm(
+            stage: "auth-oauth-code",
+            urlString: "https://login.live.com/oauth20_token.srf",
+            fields: [
+                ("client_id", clientID),
+                ("grant_type", "authorization_code"),
+                ("code", code),
+                ("redirect_uri", redirectURI),
+                ("code_verifier", verifier),
+                ("scope", scope)
+            ]
+        )
+        try requireSuccess(stage: "auth-oauth-code", result: tokenResult)
+        guard let tokenJSON = parseObject(tokenResult.data),
+              let accessToken = tokenJSON["access_token"] as? String, !accessToken.isEmpty else {
+            throw XboxError.message("رد تبادل رمز OAuth ناقص")
+        }
+        saveRefreshToken(from: tokenJSON)
+        log.log("auth-oauth-code", "تم تبادل رمز OAuth؛ الآن SISU authorize مع SessionId")
+        return try await fetchSISUSession(accessToken: accessToken, deviceToken: deviceToken, sessionID: sessionID)
+    }
+
+    /// نافذة دخول مايكروسوفت داخل التطبيق تلتقط redirect بـscheme XAL.
+    private func webAuthSession(url: URL) async throws -> URL {
+        let scheme = "ms-xal-\(clientID)"
+        return try await withCheckedThrowingContinuation { continuation in
+            let session = ASWebAuthenticationSession(url: url, callbackURLScheme: scheme) { callbackURL, error in
+                if let callbackURL {
+                    continuation.resume(returning: callbackURL)
+                } else if let error {
+                    let ns = error as NSError
+                    if ns.domain == ASWebAuthenticationSessionErrorDomain,
+                       ns.code == ASWebAuthenticationSessionError.canceledLogin.rawValue {
+                        continuation.resume(throwing: XboxError.message("ألغيت تسجيل الدخول"))
+                    } else {
+                        continuation.resume(throwing: XboxError.message("فشلت نافذة الدخول: \(error.localizedDescription)"))
+                    }
+                } else {
+                    continuation.resume(throwing: XboxError.message("نافذة الدخول انتهت بلا نتيجة"))
+                }
+            }
+            session.presentationContextProvider = WebAuthPresenter.shared
+            session.prefersEphemeralWebBrowserSession = false
+            if !session.start() {
+                continuation.resume(throwing: XboxError.message("تعذّر فتح نافذة تسجيل الدخول"))
+            }
+        }
+    }
+
+    /// TitleToken منفصل (XAST) كما في XAL get_title_token.
+    private func fetchTitleToken(accessToken: String, deviceToken: String) async throws -> String {
+        let body: [String: Any] = [
+            "RelyingParty": "http://auth.xboxlive.com",
+            "TokenType": "JWT",
+            "Properties": [
+                "AuthMethod": "RPS",
+                "DeviceToken": deviceToken,
+                "SiteName": "user.auth.xboxlive.com",
+                "RpsTicket": "t=\(accessToken)"
+            ]
+        ]
+        let result = try await postJSON(
+            stage: "auth-title",
+            urlString: "https://title.auth.xboxlive.com/title/authenticate",
+            body: body,
+            extraHeaders: ["x-xbl-contract-version": "1"],
+            signWithAuthorization: ""
+        )
+        try requireSuccess(stage: "auth-title", result: result)
+        guard let json = parseObject(result.data),
+              let token = json["Token"] as? String, !token.isEmpty else {
+            throw XboxError.message("رد TitleToken ناقص")
+        }
+        let claims = (json["DisplayClaims"] as? [String: Any]).map(claimsSummary) ?? "none"
+        log.log("auth-title", "تم الحصول على TitleToken؛ \(claims)")
+        return token
     }
 
     /// ملخص claims آمن للسجل: قيم هوية المنصة/العنوان فقط، بلا توكنات/XUID/uhs.
@@ -1205,6 +1352,11 @@ final class XboxClient: ObservableObject {
             throw XboxError.message("لا توجد ملفات معدلة للرفع")
         }
         let session = try requireSession()
+        // لا رفع بهوية ناقصة: SISU/TitleToken لازم يثبت tid العنوان.
+        guard session.identitySummary.contains("tid=\(expectedTitleID)") else {
+            log.log("upload", "مُنع الرفع: هوية الجلسة ناقصة (\(session.identitySummary))؛ سجّل خروج ودخول لتدفق SISU الكامل")
+            throw XboxError.message("هوية تسجيل الدخول ناقصة (لا TitleToken بعنوان Xbox App)، سجّل الخروج ثم الدخول من جديد قبل الرفع")
+        }
         busy = true
         defer { busy = false }
         do {
@@ -1496,5 +1648,17 @@ final class XboxClient: ObservableObject {
         formatter.timeZone = TimeZone(secondsFromGMT: 0)
         formatter.dateFormat = "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'"
         return formatter.string(from: Date())
+    }
+}
+
+// MARK: - WebAuthPresenter
+
+final class WebAuthPresenter: NSObject, ASWebAuthenticationPresentationContextProviding {
+    static let shared = WebAuthPresenter()
+    func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
+        UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap { $0.windows }
+            .first(where: { $0.isKeyWindow }) ?? ASPresentationAnchor()
     }
 }

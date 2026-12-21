@@ -146,7 +146,7 @@ struct ContentView: View {
                 Task { await uploadModified() }
             }
         } message: {
-            Text("الرفع المباشر من الجوال كان يُرفض برمز 2016؛ هذه النسخة تستخدم هوية Win32 متسقة (عميل ونوع جهاز وإصدار) بدل هوية Android مختلطة. جرّب الرفع، وإن فشل أرسل سطرَي auth-sisu وlock من سجل التشخيص.\n\nإن نجح الرفع فسيستبدل التخزينة على Xbox؛ أغلق اللعبة على الكونسول أولاً.")
+            Text("الرفع المباشر من الجوال كان يُرفض برمز 2016؛ هذه النسخة تدخل بتدفق SISU الكامل بهوية Xbox App على Win32 (جلسة + TitleToken). جرّب الرفع، وإن فشل أرسل أسطر auth-sisu وauth-title وlock من سجل التشخيص.\n\nإن نجح الرفع فسيستبدل التخزينة على Xbox؛ أغلق اللعبة على الكونسول أولاً.")
         }
     }
 
@@ -285,7 +285,7 @@ struct ContentView: View {
                 }
             } else {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("سجّل الدخول برمز جهاز من مايكروسوفت — بدون كلمة مرور داخل التطبيق.")
+                    Text("سجّل الدخول بنافذة مايكروسوفت الرسمية داخل التطبيق (تدفق SISU كامل) — بدون كلمة مرور داخل التطبيق نفسه.")
                         .font(.subheadline)
                         .foregroundStyle(Color.sgText.opacity(0.8))
                     Button {
@@ -801,7 +801,7 @@ struct ContentView: View {
         VStack(alignment: .leading, spacing: 12) {
             featureInfo([
                 "2016: Xbox يرفض كتابة Connected Storage من هذا العميل بسياسة منصة.",
-                "هذه النسخة: هوية Win32 متسقة بدل عميل Android مع جهاز Win32؛ الحكم تجربة الرفع وسجل claims.",
+                "هذه النسخة: تدفق SISU كامل (authenticate ثم OAuth ثم authorize مع SessionId) بهوية Xbox App Win32؛ الحكم تجربة الرفع وسجل claims.",
                 "تجربة SISU/TitleToken مدمجة في تسجيل الدخول؛ سجل التشخيص يبين claim sections وtid/dty دون توكنات.",
                 "احتفظ بالنسخة الاحتياطية الأصلية ولا تستبدل حاوية مختلفة."
             ])
@@ -1075,7 +1075,7 @@ struct ContentView: View {
     private var uploadCard: some View {
         card(title: "إرسال التعديل إلى Xbox", icon: "square.and.arrow.up.fill") {
             VStack(alignment: .leading, spacing: 10) {
-                Text("القراءة والتنزيل يعملان من الجوال. الرفع كان يُرفض 2016 بهوية مختلطة المنصة؛ هذه النسخة بهوية Win32 متسقة، جرّب الرفع المباشر أولاً.")
+                Text("القراءة والتنزيل يعملان من الجوال. الرفع كان يُرفض 2016 لأن SISU لم يكتمل أصلاً (401)؛ هذه النسخة بالتدفق الكامل، جرّب الرفع المباشر أولاً.")
                     .font(.subheadline)
                     .foregroundStyle(Color.sgText.opacity(0.85))
                 Button {
