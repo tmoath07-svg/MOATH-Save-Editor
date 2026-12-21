@@ -8,42 +8,186 @@ jobs:
     steps:
       - name: OS and session info
         shell: pwsh
+        continue-on-error: true
         run: |
-          Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version, OSArchitecture
-          whoami; $env:SESSIONNAME
-          Get-AppxPackage Microsoft.WindowsStore | Select-Object Name, Version, Status
-          Get-AppxPackage Microsoft.GamingApp | Select-Object Name, Version, Status
-          Get-AppxPackage Microsoft.GamingServices | Select-Object Name, Version, Status
-          Get-AppxPackage Microsoft.XboxIdentityProvider | Select-Object Name, Version, Status
-          winget --version
+          Get-CimInstance Win32_OperatingSystem | Format-List Caption, Version, OSArchitecture | Out-String
+          whoami
+          "SESSIONNAME=[$env:SESSIONNAME]"
+          foreach ($n in 'Microsoft.WindowsStore','Microsoft.DesktopAppInstaller','Microsoft.GamingApp','Microsoft.GamingServices','Microsoft.XboxIdentityProvider') {
+            $p = Get-AppxPackage $n
+            if ($p) { $p | Format-List Name, Version, Status, PackageFamilyName | Out-String } else { "$n NOT installed" }
+          }
+          $w = Get-Command winget -ErrorAction SilentlyContinue
+          if ($w) { "winget found: $($w.Source)"; winget --version } else { 'winget NOT found' }
+      - name: Install winget from official Microsoft release if missing
+        if: always()
+        shell: pwsh
+        continue-on-error: true
+        timeout-minutes: 10
+        run: |
+          $env:Path = "$env:LOCALAPPDATA\Microsoft\WindowsApps;$env:Path"
+          if (Get-Command winget -ErrorAction SilentlyContinue) { 'winget already present'; winget --version; exit 0 }
+          $existing = Get-AppxPackage Microsoft.DesktopAppInstaller
+          if ($existing) {
+            $existing | Format-List Name, Version, Status, PackageFamilyName | Out-String
+            try { Add-AppxPackage -RegisterByFamilyName -MainPackage $existing.PackageFamilyName -ErrorAction Stop; 're-registered DesktopAppInstaller' } catch { "register failed: $($_.Exception.Message)" }
+            if (Get-Command winget -ErrorAction SilentlyContinue) { winget --version; exit 0 }
+          }
+          $headers = @{ 'User-Agent' = 'Mozilla/5.0' }
+          $rel = Invoke-RestMethod -Uri 'https://api.github.com/repos/microsoft/winget-cli/releases/latest' -Headers $headers
+          "winget-cli latest release: $($rel.tag_name)"
+          $bundle = $rel.assets | Where-Object { $_.name -like '*.msixbundle' } | Select-Object -First 1
+          $deps = $rel.assets | Where-Object { $_.name -like '*Dependencies*.zip' } | Select-Object -First 1
+          "bundle asset: $($bundle.name)"
+          "deps asset: $($deps.name)"
+          New-Item -ItemType Directory -Force -Path "$env:TEMP\winget" | Out-Null
+          Invoke-WebRequest -Uri $bundle.browser_download_url -OutFile "$env:TEMP\winget\appinstaller.msixbundle" -Headers $headers
+          Invoke-WebRequest -Uri $deps.browser_download_url -OutFile "$env:TEMP\winget\deps.zip" -Headers $headers
+          Expand-Archive -Path "$env:TEMP\winget\deps.zip" -DestinationPath "$env:TEMP\winget\deps" -Force
+          $depFiles = Get-ChildItem -Recurse "$env:TEMP\winget\deps" -Include *.appx, *.msix
+          $depFiles | ForEach-Object { "dep file: $($_.FullName)" }
+          $depFiles | Where-Object { $_.FullName -match 'arm64' } | ForEach-Object {
+            try { Add-AppxPackage -Path $_.FullName -ErrorAction Stop; "installed dep: $($_.Name)" } catch { "dep failed: $($_.Name): $($_.Exception.Message)" }
+          }
+          try { Add-AppxPackage -Path "$env:TEMP\winget\appinstaller.msixbundle" -ErrorAction Stop; 'DesktopAppInstaller bundle installed' } catch { "bundle install failed: $($_.Exception.Message)" }
+          Get-AppxPackage Microsoft.DesktopAppInstaller | Format-List Name, Version, Status, PackageFamilyName | Out-String
+          $env:Path = "$env:LOCALAPPDATA\Microsoft\WindowsApps;$env:Path"
+          $w = Get-Command winget -ErrorAction SilentlyContinue
+          if ($w) { "winget found: $($w.Source)"; winget --version } else { 'winget STILL NOT found after install attempt' }
+      - name: Probe Microsoft Store package manifests (no account)
+        if: always()
+        shell: pwsh
+        continue-on-error: true
+        timeout-minutes: 5
+        run: |
+          foreach ($id in '9MV0B5HZVK9Z','9MWPM2CQNLHN') {
+            "=== Store product $id ==="
+            try {
+              $r = Invoke-RestMethod -Uri "https://storeedgefd.dsx.mp.microsoft.com/v9.0/packageManifests/$id`?Market=US" -Headers @{ 'User-Agent' = 'Mozilla/5.0' }
+              $json = $r | ConvertTo-Json -Depth 12
+              $json.Substring(0, [Math]::Min(6000, $json.Length))
+            } catch { "manifest probe failed for ${id}: $($_.Exception.Message)" }
+          }
       - name: Try installing Xbox app via winget (msstore source)
+        if: always()
         shell: pwsh
         continue-on-error: true
+        timeout-minutes: 10
         run: |
+          $env:Path = "$env:LOCALAPPDATA\Microsoft\WindowsApps;$env:Path"
+          if (-not (Get-Command winget -ErrorAction SilentlyContinue)) { 'winget unavailable, skipping'; exit 0 }
+          winget --version
+          winget source list
+          winget show --id 9MV0B5HZVK9Z --source msstore --accept-source-agreements --disable-interactivity
           winget install --id 9MV0B5HZVK9Z --source msstore --accept-package-agreements --accept-source-agreements --disable-interactivity
-          Get-AppxPackage Microsoft.GamingApp | Select-Object Name, Version, Status, PackageFamilyName
+          "winget install exit code: $LASTEXITCODE"
+          $p = Get-AppxPackage Microsoft.GamingApp
+          if ($p) { $p | Format-List Name, Version, Status, PackageFamilyName | Out-String } else { 'Microsoft.GamingApp NOT installed' }
       - name: Try installing Gaming Services via winget
+        if: always()
         shell: pwsh
         continue-on-error: true
+        timeout-minutes: 10
         run: |
+          $env:Path = "$env:LOCALAPPDATA\Microsoft\WindowsApps;$env:Path"
+          if (-not (Get-Command winget -ErrorAction SilentlyContinue)) { 'winget unavailable, skipping'; exit 0 }
+          winget show --id 9MWPM2CQNLHN --source msstore --accept-source-agreements --disable-interactivity
           winget install --id 9MWPM2CQNLHN --source msstore --accept-package-agreements --accept-source-agreements --disable-interactivity
-          Get-AppxPackage Microsoft.GamingServices | Select-Object Name, Version, Status
-          Get-Service GamingServices, GamingServicesNet -ErrorAction SilentlyContinue | Select-Object Name, Status
-      - name: Broker prerequisites
+          "winget install exit code: $LASTEXITCODE"
+          $p = Get-AppxPackage Microsoft.GamingServices
+          if ($p) { $p | Format-List Name, Version, Status, PackageFamilyName | Out-String } else { 'Microsoft.GamingServices NOT installed' }
+          Get-Service GamingServices, GamingServicesNet -ErrorAction SilentlyContinue | Format-Table Name, Status | Out-String
+      - name: Try direct package download from Microsoft Store manifest
+        if: always()
+        shell: pwsh
+        continue-on-error: true
+        timeout-minutes: 10
+        run: |
+          $targets = @(
+            @{ Id = '9MV0B5HZVK9Z'; Package = 'Microsoft.GamingApp' },
+            @{ Id = '9MWPM2CQNLHN'; Package = 'Microsoft.GamingServices' }
+          )
+          foreach ($t in $targets) {
+            if (Get-AppxPackage $t.Package) { "$($t.Package) already installed, skipping direct download"; continue }
+            "=== direct download attempt for $($t.Package) ($($t.Id)) ==="
+            try {
+              $r = Invoke-RestMethod -Uri "https://storeedgefd.dsx.mp.microsoft.com/v9.0/packageManifests/$($t.Id)`?Market=US" -Headers @{ 'User-Agent' = 'Mozilla/5.0' }
+              $json = $r | ConvertTo-Json -Depth 12
+              $urls = [regex]::Matches($json, 'https://[^" ]+\.(msixbundle|appxbundle|msix|appx)[^" ]*') | ForEach-Object { $_.Value } | Select-Object -Unique
+              if (-not $urls) { 'no direct package URLs in Store manifest' }
+              foreach ($u in $urls) {
+                "package URL: $u"
+                if ($u -notmatch 'arm64|neutral') { 'skipping non-arm64/neutral package'; continue }
+                $file = "$env:TEMP\$($t.Package).msixbundle"
+                try {
+                  Invoke-WebRequest -Uri $u -OutFile $file -Headers @{ 'User-Agent' = 'Mozilla/5.0' }
+                  Add-AppxPackage -Path $file -ErrorAction Stop
+                  "installed $($t.Package) from direct URL"
+                } catch { "direct install failed: $($_.Exception.Message)" }
+              }
+            } catch { "direct download probe failed: $($_.Exception.Message)" }
+            $p = Get-AppxPackage $t.Package
+            if ($p) { $p | Format-List Name, Version, Status, PackageFamilyName | Out-String } else { "$($t.Package) NOT installed" }
+          }
+      - name: Verify packages and broker prerequisites
+        if: always()
         shell: pwsh
         continue-on-error: true
         run: |
-          Get-Command Invoke-CommandInDesktopPackage -ErrorAction SilentlyContinue
+          foreach ($n in 'Microsoft.WindowsStore','Microsoft.DesktopAppInstaller','Microsoft.GamingApp','Microsoft.GamingServices','Microsoft.XboxIdentityProvider') {
+            $p = Get-AppxPackage $n
+            if ($p) { $p | Format-List Name, Version, Status, PackageFamilyName, InstallLocation | Out-String } else { "$n NOT installed" }
+          }
+          Get-Service GamingServices, GamingServicesNet -ErrorAction SilentlyContinue | Format-Table Name, Status | Out-String
+          $cmd = Get-Command Invoke-CommandInDesktopPackage -ErrorAction SilentlyContinue
+          if ($cmd) { $cmd | Format-List Name, Source | Out-String } else { 'Invoke-CommandInDesktopPackage NOT available' }
           $pkg = Get-AppxPackage Microsoft.GamingApp
-          if ($pkg) { "GamingApp PackageFamilyName: $($pkg.PackageFamilyName)" } else { "GamingApp NOT installed" }
+          if ($pkg -and $cmd) {
+            try {
+              [xml]$manifest = Get-AppxPackageManifest $pkg
+              $appIds = @($manifest.Package.Applications.Application | ForEach-Object { $_.Id })
+              "GamingApp AppId(s): $($appIds -join ', ')"
+              Invoke-CommandInDesktopPackage -PackageFamilyName $pkg.PackageFamilyName -AppId $appIds[0] -Command 'cmd.exe' -Args '/c echo broker-ok > C:\Users\Public\broker.txt' -ErrorAction Stop
+              'Invoke-CommandInDesktopPackage returned without error'
+              Start-Sleep -Seconds 3
+              Get-Content 'C:\Users\Public\broker.txt' -ErrorAction SilentlyContinue
+            } catch { "broker invoke failed: $($_.Exception.Message)" }
+          } else { 'broker test skipped (GamingApp or cmdlet missing)' }
   probe-server:
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
       - name: OS and Store/Xbox presence on Windows Server runner
         shell: pwsh
+        continue-on-error: true
         run: |
-          Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version, OSArchitecture
-          Get-AppxPackage Microsoft.WindowsStore | Select-Object Name, Version, Status
-          Get-AppxPackage Microsoft.GamingApp | Select-Object Name, Version, Status
-          winget --version
+          Get-CimInstance Win32_OperatingSystem | Format-List Caption, Version, OSArchitecture | Out-String
+          foreach ($n in 'Microsoft.WindowsStore','Microsoft.GamingApp','Microsoft.GamingServices') {
+            $p = Get-AppxPackage $n
+            if ($p) { $p | Format-List Name, Version, Status, PackageFamilyName | Out-String } else { "$n NOT installed" }
+          }
+          $w = Get-Command winget -ErrorAction SilentlyContinue
+          if ($w) { "winget found: $($w.Source)"; winget --version } else { 'winget NOT found' }
+      - name: Try installing Xbox app via winget on server (msstore source)
+        if: always()
+        shell: pwsh
+        continue-on-error: true
+        timeout-minutes: 10
+        run: |
+          if (-not (Get-Command winget -ErrorAction SilentlyContinue)) { 'winget unavailable, skipping'; exit 0 }
+          winget source list
+          winget install --id 9MV0B5HZVK9Z --source msstore --accept-package-agreements --accept-source-agreements --disable-interactivity
+          "winget install exit code: $LASTEXITCODE"
+          $p = Get-AppxPackage Microsoft.GamingApp
+          if ($p) { $p | Format-List Name, Version, Status, PackageFamilyName | Out-String } else { 'Microsoft.GamingApp NOT installed' }
+      - name: Verify on server
+        if: always()
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          foreach ($n in 'Microsoft.WindowsStore','Microsoft.GamingApp','Microsoft.GamingServices','Microsoft.XboxIdentityProvider') {
+            $p = Get-AppxPackage $n
+            if ($p) { $p | Format-List Name, Version, Status, PackageFamilyName | Out-String } else { "$n NOT installed" }
+          }
+          $cmd = Get-Command Invoke-CommandInDesktopPackage -ErrorAction SilentlyContinue
+          if ($cmd) { 'Invoke-CommandInDesktopPackage available' } else { 'Invoke-CommandInDesktopPackage NOT available' }
