@@ -10,7 +10,14 @@
 
 import Foundation
 import CryptoKit
-import CommonCrypto
+// CommonCrypto ليس وحدة Swift في هدف التطبيق؛ نعلن CCCrypt مباشرة.
+@_silgen_name("CCCrypt")
+private func ccCrypt(_ op: UInt32, _ alg: UInt32, _ options: UInt32,
+                     _ key: UnsafeRawPointer?, _ keyLength: Int,
+                     _ iv: UnsafeRawPointer?,
+                     _ dataIn: UnsafeRawPointer?, _ dataInLength: Int,
+                     _ dataOut: UnsafeMutableRawPointer?, _ dataOutAvailable: Int,
+                     _ dataOutMoved: UnsafeMutablePointer<Int>?) -> Int32
 
 // MARK: - الأنواع العامة
 
@@ -207,18 +214,18 @@ private func aesECBEncrypt(key: [UInt8], blocks: [UInt8]) throws -> [UInt8] {
     if blocks.isEmpty { return [] }
     var out = [UInt8](repeating: 0, count: blocks.count)
     var moved = 0
-    let status: CCCryptorStatus = key.withUnsafeBytes { keyPtr in
+    let status: Int32 = key.withUnsafeBytes { keyPtr in
         blocks.withUnsafeBytes { inPtr in
             out.withUnsafeMutableBytes { outPtr in
-                CCCrypt(CCOperation(kCCEncrypt), CCAlgorithm(kCCAlgorithmAES),
-                        CCOptions(kCCOptionECBMode),
+                // kCCEncrypt=0, kCCAlgorithmAES=0, kCCOptionECBMode=2
+                ccCrypt(0, 0, 2,
                         keyPtr.baseAddress, key.count, nil,
                         inPtr.baseAddress, blocks.count,
                         outPtr.baseAddress, out.count, &moved)
             }
         }
     }
-    guard status == CCCryptorStatus(kCCSuccess), moved == blocks.count else {
+    guard status == 0, moved == blocks.count else {
         throw fail("فشل تشفير AES (CommonCrypto \(status))")
     }
     return out
