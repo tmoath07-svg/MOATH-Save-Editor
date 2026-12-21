@@ -427,6 +427,24 @@ struct ContentView: View {
         .background(Color.sgBackground, in: RoundedRectangle(cornerRadius: 12))
     }
 
+
+    private func wardrobeLines(_ state: FeatureState) -> [String] {
+        var lines = ["قطع ملابس في الخزانة: \(state.wardrobeCount)"]
+        if let armour = state.armour, let mx = state.armourMax {
+            lines.append("الدروع: \(Int(armour))/\(Int(mx))")
+        }
+        return lines
+    }
+
+    private func worldLines(_ state: FeatureState) -> [String] {
+        var lines: [String] = []
+        if let health = state.health { lines.append("الصحة الحالية: \(Int(health))") }
+        if let h = state.clockHour, let m = state.clockMinute {
+            lines.append(String(format: "وقت اللعبة: %02d:%02d", h, m))
+        }
+        return lines
+    }
+
     private var ammoTab: some View {
         VStack(alignment: .leading, spacing: 12) {
             if let state = featureState, !state.ammoSummary.isEmpty {
@@ -486,11 +504,7 @@ struct ContentView: View {
     private var wardrobeTab: some View {
         VStack(alignment: .leading, spacing: 12) {
             if let state = featureState {
-                var lines = ["قطع ملابس في الخزانة: \(state.wardrobeCount)"]
-                if let armour = state.armour, let mx = state.armourMax {
-                    lines.append("الدروع: \(Int(armour))/\(Int(mx))")
-                }
-                featureInfo(lines)
+                featureInfo(wardrobeLines(state))
             }
             featureToggle("تعبئة الدروع للحد الأقصى",
                           "كل قطع دروع الأزياء المحفوظة للشخصيتين",
@@ -502,13 +516,8 @@ struct ContentView: View {
 
     private var worldTab: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if let state = featureState {
-                var lines: [String] = []
-                if let health = state.health { lines.append("الصحة الحالية: \(Int(health))") }
-                if let h = state.clockHour, let m = state.clockMinute {
-                    lines.append(String(format: "وقت اللعبة: %02d:%02d", h, m))
-                }
-                if !lines.isEmpty { featureInfo(lines) }
+            if let state = featureState, !worldLines(state).isEmpty {
+                featureInfo(worldLines(state))
             }
             featureToggle("صحة كاملة (250)", "صحة الشخصية اللي حُفظت بها اللعبة",
                           $featureOptions.worldHealthFull)
