@@ -146,7 +146,7 @@ struct ContentView: View {
                 Task { await uploadModified() }
             }
         } message: {
-            Text("الرفع المباشر من الجوال مرفوض حالياً من Xbox برمز 2016 بسبب سياسة المنصة، وغالباً سيفشل. الطريق العملي هو تصدير الحزمة المعدلة وإرسالها من Windows عبر Xbox app / Save Garage.\n\nإن نجح الرفع فسيستبدل التخزينة على Xbox؛ أغلق اللعبة على الكونسول أولاً.")
+            Text("الرفع المباشر من الجوال كان يُرفض برمز 2016؛ هذه النسخة تستخدم هوية Win32 متسقة (عميل ونوع جهاز وإصدار) بدل هوية Android مختلطة. جرّب الرفع، وإن فشل أرسل سطرَي auth-sisu وlock من سجل التشخيص.\n\nإن نجح الرفع فسيستبدل التخزينة على Xbox؛ أغلق اللعبة على الكونسول أولاً.")
         }
     }
 
@@ -801,7 +801,7 @@ struct ContentView: View {
         VStack(alignment: .leading, spacing: 12) {
             featureInfo([
                 "2016: Xbox يرفض كتابة Connected Storage من هذا العميل بسياسة منصة.",
-                "الحل العملي الحالي: تصدير ZIP معدّل والإرسال من Windows عبر Xbox app / Save Garage.",
+                "هذه النسخة: هوية Win32 متسقة بدل عميل Android مع جهاز Win32؛ الحكم تجربة الرفع وسجل claims.",
                 "تجربة SISU/TitleToken مدمجة في تسجيل الدخول؛ سجل التشخيص يبين claim sections وtid/dty دون توكنات.",
                 "احتفظ بالنسخة الاحتياطية الأصلية ولا تستبدل حاوية مختلفة."
             ])
@@ -1075,7 +1075,7 @@ struct ContentView: View {
     private var uploadCard: some View {
         card(title: "إرسال التعديل إلى Xbox", icon: "square.and.arrow.up.fill") {
             VStack(alignment: .leading, spacing: 10) {
-                Text("القراءة والتنزيل يعملان من الجوال، لكن Xbox يرفض كتابة Connected Storage من هذا العميل برمز 2016 (سياسة منصة). الكتابة الموثقة تحتاج Xbox/Windows موثوقاً؛ لذلك صدّر الحزمة المعدلة وشاركها إلى PC، ثم أرسلها من Windows عبر Xbox app / Save Garage.")
+                Text("القراءة والتنزيل يعملان من الجوال. الرفع كان يُرفض 2016 بهوية مختلطة المنصة؛ هذه النسخة بهوية Win32 متسقة، جرّب الرفع المباشر أولاً.")
                     .font(.subheadline)
                     .foregroundStyle(Color.sgText.opacity(0.85))
                 Button {
@@ -1102,7 +1102,7 @@ struct ContentView: View {
                 Button {
                     showUploadConfirm = true
                 } label: {
-                    Text("تجربة الرفع المباشر (غالباً 2016)")
+                    Text("الرفع المباشر من الجوال")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(SecondaryButtonStyle())

@@ -10,6 +10,7 @@ struct XboxSession: Sendable {
     let xuid: String
     let gamertag: String
     let xstsToken: String
+    var identitySummary: String = "unknown"
 }
 
 struct SaveContainer: Identifiable, Sendable {
@@ -134,14 +135,20 @@ final class XboxClient: ObservableObject {
     @Published var busy: Bool = false
     @Published var statusText: String = "غير مسجّل الدخول"
 
-    // ثوابت البروتوكول المثبت
-    private let clientID = "0000000048183522"
+    // هوية عميل متسقة: السابق 0000000048183522 هو Minecraft Android
+    // (TitleID 1739947436) بينما كنا نطلب DeviceType=Win32، فكانت هوية
+    // التوكن مختلطة المنصة. الحالية هوية Win32 الموثقة في مكتبات XAL
+    // المفتوحة: ClientID 0000000040159362 + TitleID 896928775 + Win32.
+    private let clientID = "0000000040159362"
+    private let expectedTitleID = "896928775"
+    private let deviceVersion = "10.0.25398.4909"
+    private let xalUA = "XAL Win32 2021.11.20220411.002"
     private let scope = "service::user.auth.xboxlive.com::MBI_SSL"
     private let scid = "00000000-0000-0000-0000-00007952987a"
     private let pfn = "RockstarGamesInc.28872443D20A7_k2ss7vbb13xte"
     private let browserUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 
-    private let refreshTokenAccount = "refresh-token"
+    private let refreshTokenAccount = "refresh-token-win32-v2"  // refresh مربوط بالعميل؛ القديم لعميل Android
     private let popKeyAccount = "pop-p256-private-raw"
     private let pendingLockDefaultsKey = "xbox.pendingLockExt.v1"
 
@@ -200,6 +207,7 @@ final class XboxClient: ObservableObject {
         userCode = nil
         verificationURL = nil
         KeychainStore.delete(account: refreshTokenAccount)
+        KeychainStore.delete(account: "refresh-token")
         statusText = "غير مسجّل الدخول"
         log.log("auth", "تم تسجيل الخروج وحذف refresh token")
     }
@@ -396,8 +404,9 @@ final class XboxClient: ObservableObject {
             throw XboxError.message("رد XSTS ناقص (لا توكن أو لا مطالبات عرض)")
         }
         let gamertag = (first["gtg"] as? String) ?? ""
-        log.log("auth-xsts", "تم الحصول على جلسة XSTS؛ claim sections=[\(claims.keys.sorted().joined(separator: ","))]")
-        return XboxSession(uhs: uhs, xuid: xuid, gamertag: gamertag, xstsToken: token)
+        let summary = claimsSummary(claims)
+        log.log("auth-xsts", "تم الحصول على جلسة XSTS؛ \(summary)")
+        return XboxSession(uhs: uhs, xuid: xuid, gamertag: gamertag, xstsToken: token, identitySummary: summary)
     }
 
 
@@ -431,12 +440,35 @@ final class XboxClient: ObservableObject {
               let xuid = first["xid"] as? String, !xuid.isEmpty else {
             throw XboxError.message("رد SISU ناقص (لا AuthorizationToken أو مطالبات)")
         }
-        let claimKeys = claims.keys.sorted().joined(separator: ",")
-        let xti = claims["xti"] as? [String: Any]
-        let xdi = claims["xdi"] as? [String: Any]
-        log.log("auth-sisu", "نجح SISU؛ claim sections=[\(claimKeys)] tid=\(xti?["tid"] ?? "none") dty=\(xdi?["dty"] ?? "none")")
+        let summary = claimsSummary(claims)
+        let hasTitle = json["TitleToken"] != nil
+        let hasUser = json["UserToken"] != nil
+        let titleSummary = ((json["TitleToken"] as? [String: Any])?["DisplayClaims"] as? [String: Any]).map(claimsSummary) ?? "none"
+        log.log("auth-sisu", "نجح SISU؛ topKeys=[\(json.keys.sorted().joined(separator: ","))] hasTitleToken=\(hasTitle) hasUserToken=\(hasUser) expectedTid=\(expectedTitleID) authClaims{\(summary)} titleClaims{\(titleSummary)}")
         return XboxSession(uhs: uhs, xuid: xuid,
-                           gamertag: (first["gtg"] as? String) ?? "", xstsToken: token)
+                           gamertag: (first["gtg"] as? String) ?? "", xstsToken: token,
+                           identitySummary: "sisu titleToken=\(hasTitle) \(summary)")
+    }
+
+    /// ملخص claims آمن للسجل: قيم هوية المنصة/العنوان فقط، بلا توكنات/XUID/uhs.
+    private func claimsSummary(_ claims: [String: Any]) -> String {
+        var found: [String: String] = [:]
+        func walk(_ value: Any) {
+            if let dict = value as? [String: Any] {
+                for (k, v) in dict {
+                    if ["tid", "tvr", "dty", "dvr", "sbx", "ddm", "pf", "ver"].contains(k), found[k] == nil {
+                        found[k] = "\(v)"
+                    }
+                    walk(v)
+                }
+            } else if let arr = value as? [Any] {
+                arr.forEach(walk)
+            }
+        }
+        walk(claims)
+        let parts = ["tid", "tvr", "dty", "dvr", "sbx", "ddm", "pf", "ver"]
+            .map { "\($0)=\(found[$0] ?? "none")" }.joined(separator: " ")
+        return "sections=[\(claims.keys.sorted().joined(separator: ","))] \(parts)"
     }
 
     private func xstsErrorMessage(_ xerr: Int64) -> String {
@@ -465,7 +497,7 @@ final class XboxClient: ObservableObject {
                 "Id": "{\(stableDeviceUUID(account: "device-id"))}",
                 "DeviceType": "Win32",
                 "SerialNumber": "{\(stableDeviceUUID(account: "device-serial"))}",
-                "Version": "10.0.19042",
+                "Version": deviceVersion,
                 "ProofKey": try proofKeyJWK(key)
             ]
         ]
@@ -793,7 +825,8 @@ final class XboxClient: ObservableObject {
         let data = try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])
         var headers = [
             "Content-Type": "application/json",
-            "Accept": "application/json"
+            "Accept": "application/json",
+            "User-Agent": xalUA
         ]
         for (name, value) in extraHeaders {
             headers[name] = value
@@ -891,6 +924,7 @@ final class XboxClient: ObservableObject {
             "Accept": "application/json, */*",
             "Accept-Language": "en-US",
             "Accept-Encoding": "identity",
+            "User-Agent": xalUA,
             "MS-CV": makeMSCV()
         ]
         if let lockExt {
@@ -1219,6 +1253,7 @@ final class XboxClient: ObservableObject {
 
         var locked = false
         var savesUploaded = false
+        log.log("lock", "محاولة قفل بهوية: \(session.identitySummary) pfn=\(pfn) contract=107 lockVer=1 signed=\(signed)")
         var primaryError: Error?
 
         do {
