@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: moath-save-companion-server
+    runtime: docker
+    rootDir: Server
+    dockerfilePath: ./Dockerfile
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: SAVE_SERVER_ENV
+        value: production
+      - key: SAVE_SERVER_API_KEY
+        sync: false # Set securely in Render Dashboard — never commit secrets to Git!
+      - key: SAVE_SERVER_CORS_ORIGINS
+        value: "*"
+      - key: SAVE_SERVER_LOG_LEVEL
+        value: INFO
