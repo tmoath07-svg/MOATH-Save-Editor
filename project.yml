@@ -17,10 +17,33 @@ targets:
   MOATHSaveEditor:
     type: application
     platform: iOS
+    scheme:
+      testTargets:
+        - MOATHSaveEditorTests
     sources:
       - path: App
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.moath.saveditor
         PRODUCT_NAME: "MOATH Save Editor"
+        PRODUCT_MODULE_NAME: MOATHSaveEditor
         SWIFT_EMIT_LOC_STRINGS: "YES"
+        ENABLE_TESTABILITY: "YES"
+        # Partial Info.plist merged with generated keys: local-network
+        # description + ATS exception for local networking only.
+        INFOPLIST_FILE: Support/Info.plist
+  MOATHSaveEditorTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests/Unit
+    dependencies:
+      - target: MOATHSaveEditor
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.moath.saveditor.tests
+        GENERATE_INFOPLIST_FILE: "YES"
+        # PRODUCT_NAME contains spaces and differs from the target name, so
+        # point the hosted tests at the actual app bundle/executable.
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/MOATH Save Editor.app/MOATH Save Editor"
+        BUNDLE_LOADER: "$(TEST_HOST)"
