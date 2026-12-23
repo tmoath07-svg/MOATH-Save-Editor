@@ -1,6 +1,9 @@
 FROM python:3.11-slim
 
 ARG INSTALL_UPSTREAM_DEPS=false
+ARG MOUNT_SAVE_GARAGE=false
+ARG SAVE_GARAGE_REF=v1.68.0
+ARG SAVE_GARAGE_COMMIT=da8146b590c906e305907dce0ddb3785ef7634c6
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -17,6 +20,21 @@ RUN pip install --no-cache-dir -r requirements.txt \
        fi
 
 COPY app ./app
+
+# Optionally fetch the pinned upstream engine at image-build time. The engine
+# is not vendored in this repository; LICENSE/NOTICE/CREDITS stay with it.
+RUN if [ "$MOUNT_SAVE_GARAGE" = "true" ]; then \
+      apt-get update \
+      && apt-get install -y --no-install-recommends git ca-certificates \
+      && rm -rf /var/lib/apt/lists/* \
+      && git clone --depth 1 --branch "$SAVE_GARAGE_REF" --filter=blob:none --sparse \
+           https://github.com/NotHGM/save-garage.git /opt/save-garage \
+      && cd /opt/save-garage \
+      && git sparse-checkout set --skip-checks engine LICENSE NOTICE CREDITS.md requirements.txt \
+      && test "$(git rev-parse HEAD)" = "$SAVE_GARAGE_COMMIT" \
+      && test -f LICENSE && test -f NOTICE && test -f CREDITS.md \
+      && rm -rf .git; \
+    fi
 
 RUN useradd --create-home --shell /bin/bash appuser \
     && mkdir -p /data/backups /opt/save-garage \

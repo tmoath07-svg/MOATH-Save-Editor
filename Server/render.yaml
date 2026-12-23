@@ -12,6 +12,15 @@ services:
       - key: SAVE_SERVER_API_KEY
         sync: false # Set securely in Render Dashboard — never commit secrets to Git!
       - key: SAVE_SERVER_CORS_ORIGINS
-        value: "*"
+        value: ""
       - key: SAVE_SERVER_LOG_LEVEL
         value: INFO
+      - key: SAVE_SERVER_BACKUP_DIR
+        value: /tmp/moath_save_backups
+      - key: SAVE_GARAGE_ENGINE_DIR
+        value: /opt/save-garage
+      # Render forwards service env vars to Docker build args with matching ARG names.
+      - key: INSTALL_UPSTREAM_DEPS
+        value: "true"
+      - key: MOUNT_SAVE_GARAGE
+        value: "true"
