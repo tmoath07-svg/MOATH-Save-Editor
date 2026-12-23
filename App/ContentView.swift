@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import CryptoKit
+import Security
 
 // MARK: - الألوان (قيم لونية من Save Garage)
 
@@ -117,6 +118,16 @@ struct ContentView: View {
     @State private var exportURL: URL?
     @State private var selfTestResults: [String] = []
 
+    // سيرفر Companion الاختياري: معطّل افتراضيًا، ولا يُستخدم إلا بضغطة صريحة.
+    @AppStorage("companionServer.enabled") private var companionServerEnabled = false
+    @AppStorage("companionServer.baseURL") private var companionServerBaseURL = ""
+    @State private var companionServerWorking = false
+    @State private var companionServerStatus: String?
+    @State private var companionServerStatusIsError = false
+    @State private var companionAPIKey = CompanionKeychain.load() ?? ""
+    @State private var companionPendingAction: CompanionUploadAction?
+    @State private var companionResultURL: URL?
+
     private var busy: Bool { xbox.busy || working || preparingKeys }
     private var isSignedIn: Bool { xbox.session != nil }
 
@@ -132,6 +143,7 @@ struct ContentView: View {
                 if isSignedIn { containersCard }
                 if downloaded != nil { editorCard }
                 if downloaded != nil && targetMoney != nil { uploadCard }
+                companionServerCard
                 diagnosticsCard
                 attribution
             }
@@ -140,6 +152,24 @@ struct ContentView: View {
         .background(Color.sgBackground.ignoresSafeArea())
         .foregroundStyle(Color.sgText)
         .task { await prepareKeys() }
+        .confirmationDialog(
+            "رفع نسخة JSAV إلى السيرفر؟",
+            isPresented: Binding(
+                get: { companionPendingAction != nil },
+                set: { if !$0 { companionPendingAction = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            if let action = companionPendingAction {
+                Button(action.confirmTitle) {
+                    companionPendingAction = nil
+                    Task { await runCompanionAction(action) }
+                }
+            }
+            Button("إلغاء", role: .cancel) { companionPendingAction = nil }
+        } message: {
+            Text("سيُرسل التطبيق نسخة من JSAV المفكوك حاليًا إلى عنوان السيرفر الذي أدخلته فقط. لن يُستبدل الأصل المحلي، وأي نتيجة معدّلة ستُحفظ كنسخة منفصلة بعد التحقق من SHA-256.")
+        }
         .alert("الرفع السحابي غير مدعوم", isPresented: $showUploadConfirm) {
             Button("حسناً", role: .cancel) {}
         } message: {
@@ -1113,6 +1143,383 @@ struct ContentView: View {
         }
     }
 
+    // MARK: سيرفر Companion الاختياري
+
+    private var companionServerConfiguration: SaveServerConfiguration {
+        SaveServerConfiguration(isEnabled: companionServerEnabled,
+                                baseURLString: companionServerBaseURL,
+                                apiKey: companionAPIKey.isEmpty ? nil : companionAPIKey)
+    }
+
+    private var companionServerCard: some View {
+        card(title: "سيرفر Companion (اختياري)", icon: "server.rack") {
+            VStack(alignment: .leading, spacing: 12) {
+                Toggle(isOn: $companionServerEnabled) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("تفعيل الاتصال بالسيرفر")
+                            .font(.subheadline.weight(.semibold))
+                        Text("معطّل افتراضيًا. المحرر المحلي يعمل بدونه، ولا تُرسل أي طلبات أو ملفات تلقائيًا.")
+                            .font(.caption)
+                            .foregroundStyle(Color.sgText.opacity(0.65))
+                    }
+                }
+                .disabled(companionServerWorking)
+                .padding(12)
+                .background(Color.sgBackground, in: RoundedRectangle(cornerRadius: 12))
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("عنوان السيرفر")
+                        .font(.subheadline.weight(.semibold))
+                    TextField("http://192.168.1.10:8000", text: $companionServerBaseURL)
+                        .keyboardType(.URL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .font(.system(.body, design: .monospaced))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 11)
+                        .background(Color.sgBackground, in: RoundedRectangle(cornerRadius: 12))
+                        .overlay(RoundedRectangle(cornerRadius: 12)
+                            .stroke(Color.white.opacity(0.12), lineWidth: 1))
+                        .disabled(!companionServerEnabled || companionServerWorking)
+                        .environment(\.layoutDirection, .leftToRight)
+
+                    Text("على iPad أو iPhone استخدم IP الجهاز الذي يشغّل السيرفر على الشبكة نفسها، أو اسم ‎.local‎. كلمة localhost تعني جهاز iOS نفسه، ولا تصل إلى كمبيوترك.")
+                        .font(.caption)
+                        .foregroundStyle(Color.sgText.opacity(0.65))
+
+                    if companionServerEnabled,
+                       let message = companionServerConfiguration.validationMessage {
+                        Label(message, systemImage: "exclamationmark.triangle.fill")
+                            .font(.caption)
+                            .foregroundStyle(Color.sgTangerine)
+                    } else if companionServerEnabled,
+                              companionServerConfiguration.pointsToLocalhost {
+                        Label("العنوان الحالي localhost؛ لن يصل إلى سيرفر يعمل على جهاز آخر.",
+                              systemImage: "exclamationmark.triangle.fill")
+                            .font(.caption)
+                            .foregroundStyle(Color.sgTangerine)
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("مفتاح API (إن كان مضبوطًا على السيرفر)")
+                        .font(.subheadline.weight(.semibold))
+                    SecureField("X-API-Key", text: $companionAPIKey)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .font(.system(.body, design: .monospaced))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 11)
+                        .background(Color.sgBackground, in: RoundedRectangle(cornerRadius: 12))
+                        .overlay(RoundedRectangle(cornerRadius: 12)
+                            .stroke(Color.white.opacity(0.12), lineWidth: 1))
+                        .disabled(!companionServerEnabled || companionServerWorking)
+                        .environment(\.layoutDirection, .leftToRight)
+                        .onChange(of: companionAPIKey) { _, newValue in
+                            CompanionKeychain.save(newValue)
+                        }
+                    HStack {
+                        Text("يُحفظ في Keychain على هذا الجهاز فقط، ولا يُكتب في المشروع أو السجل.")
+                            .font(.caption)
+                            .foregroundStyle(Color.sgText.opacity(0.65))
+                        Spacer()
+                        if !companionAPIKey.isEmpty {
+                            Button("حذف المفتاح", role: .destructive) {
+                                companionAPIKey = ""
+                                CompanionKeychain.delete()
+                            }
+                            .font(.caption.weight(.semibold))
+                            .disabled(companionServerWorking)
+                        }
+                    }
+                }
+
+                Button {
+                    Task { await testCompanionServer() }
+                } label: {
+                    HStack {
+                        if companionServerWorking { ProgressView().tint(.white) }
+                        Text(companionServerWorking ? "جارٍ اختبار الاتصال…" : "اختبار الاتصال الآن")
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(PrimaryButtonStyle())
+                .disabled(!companionServerEnabled
+                          || companionServerWorking
+                          || companionServerConfiguration.validationMessage != nil)
+
+                if let companionServerStatus {
+                    Label(companionServerStatus,
+                          systemImage: companionServerStatusIsError
+                              ? "xmark.octagon.fill" : "checkmark.circle.fill")
+                        .font(.footnote)
+                        .foregroundStyle(companionServerStatusIsError ? Color.sgCoral : Color.sgCash)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(12)
+                        .background(Color.sgBackground, in: RoundedRectangle(cornerRadius: 12))
+                }
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("وظائف Save Garage عبر السيرفر")
+                        .font(.subheadline.weight(.semibold))
+                    Text(jsav == nil
+                         ? "حمّل وفكّ تخزينة أولًا لتفعيل الفحص وChecklist وGarage وتعديل الأموال."
+                         : "كل زر يطلب تأكيدًا قبل رفع نسخة JSAV المفكوكة. تعديل الأموال يستخدم القيم المستهدفة في تبويب Money ويرجع نسخة منفصلة موثقة بـSHA-256.")
+                        .font(.caption)
+                        .foregroundStyle(Color.sgText.opacity(0.65))
+                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                        companionActionButton("فحص JSAV", icon: "doc.text.magnifyingglass", action: .inspect)
+                        companionActionButton("Checklist / المهام", icon: "checklist", action: .checklist)
+                        companionActionButton("قراءة Garage", icon: "car.fill", action: .garage)
+                        companionActionButton("تعديل الأموال", icon: "banknote.fill", action: .money)
+                    }
+                    Button {
+                        Task { await listCompanionBackups() }
+                    } label: {
+                        Label("عرض نسخ السيرفر الاحتياطية", systemImage: "externaldrive.badge.timemachine")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(SecondaryButtonStyle())
+                    .disabled(!companionServerEnabled || companionServerWorking ||
+                              companionServerConfiguration.validationMessage != nil)
+                    if let companionResultURL {
+                        ShareLink(item: companionResultURL) {
+                            Label("مشاركة النسخة المعدّلة من السيرفر", systemImage: "square.and.arrow.up")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(SecondaryButtonStyle())
+                    }
+                }
+
+                Text("ملفات الحفظ الأصلية لا تُرفع تلقائيًا ولا تُستبدل. الرفع يحدث فقط بعد تأكيدك لزر محدد، وأي نسخة معدّلة تُحفظ منفصلة في Documents/Exports/CompanionServer بعد التحقق من SHA-256. إذا كان محرك Save Garage غير مركّب على السيرفر، سترجع مساراته خطأ 503 واضحًا ويبقى المحرر المحلي يعمل.")
+                    .font(.caption)
+                    .foregroundStyle(Color.sgText.opacity(0.65))
+            }
+        }
+    }
+
+    @MainActor
+    private func testCompanionServer() async {
+        let configuration = companionServerConfiguration
+        guard configuration.isEnabled else {
+            companionServerStatus = SaveServerError.disabled.errorDescription
+            companionServerStatusIsError = true
+            return
+        }
+
+        companionServerWorking = true
+        companionServerStatus = nil
+        companionServerStatusIsError = false
+        defer { companionServerWorking = false }
+
+        let client = SaveServerClient(configuration: configuration)
+        do {
+            let health = try await client.health()
+            do {
+                let engine = try await client.engineStatus()
+                let mounted = engine.upstream_save_garage.mounted
+                companionServerStatus =
+                    "السيرفر يعمل: \(health.service) \(health.version) (\(health.environment)). " +
+                    "المحوّل النشط: \(engine.active_adapter). محرك Save Garage: " +
+                    (mounted ? "مركّب وجاهز." : "غير مركّب بعد؛ مسارات Save Garage سترجع 503 حتى تركيبه.") +
+                    (mounted ? "" : "\n\(engine.upstream_save_garage.message)")
+                companionServerStatusIsError = false
+                diag.log("CompanionServer",
+                         "Health ok version=\(health.version) adapter=\(engine.active_adapter) mounted=\(mounted)")
+            } catch {
+                let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                companionServerStatus =
+                    "السيرفر يرد على /health (\(health.service) \(health.version))، لكن فحص المحرك فشل: \(message)"
+                companionServerStatusIsError = true
+                diag.log("CompanionServer", "Health ok; engine status failed: \(message)")
+            }
+        } catch {
+            let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            companionServerStatus = message
+            companionServerStatusIsError = true
+            diag.log("CompanionServer", "Health failed: \(message)")
+        }
+    }
+
+    private func companionActionButton(_ title: String,
+                                       icon: String,
+                                       action: CompanionUploadAction) -> some View {
+        Button {
+            companionPendingAction = action
+        } label: {
+            Label(title, systemImage: icon)
+                .font(.caption.weight(.semibold))
+                .frame(maxWidth: .infinity, minHeight: 38)
+        }
+        .buttonStyle(SecondaryButtonStyle())
+        .disabled(!companionServerEnabled || companionServerWorking || jsav == nil ||
+                  companionServerConfiguration.validationMessage != nil)
+    }
+
+    @MainActor
+    private func runCompanionAction(_ action: CompanionUploadAction) async {
+        guard let jsav else {
+            companionServerStatus = "حمّل وفكّ تخزينة أولًا حتى تتوفر نسخة JSAV المفكوكة محليًا."
+            companionServerStatusIsError = true
+            return
+        }
+        let client = SaveServerClient(configuration: companionServerConfiguration)
+        let filename = "\(downloaded?.container.id ?? "save").jsav"
+        companionServerWorking = true
+        companionServerStatus = nil
+        companionServerStatusIsError = false
+        defer { companionServerWorking = false }
+
+        do {
+            switch action {
+            case .inspect:
+                let result = try await client.inspectSaveGarage(
+                    data: jsav, filename: filename, userApprovedUpload: true)
+                let moneyText = result.money_scan.map {
+                    " عناصر الأموال: \($0.items.count)، statCash: \($0.statCash.map { $0.map(String.init) ?? "—" }.joined(separator: "، "))."
+                } ?? ""
+                companionServerStatus =
+                    "فحص Save Garage: JSAV \(result.jsav_valid ? "صالح" : "غير صالح")، " +
+                    "الحجم \(result.size_bytes) بايت، SHA-256: \(result.sha256)." + moneyText +
+                    (result.errors.isEmpty ? "" : " أخطاء: \(result.errors.joined(separator: "؛ "))")
+                companionServerStatusIsError = !result.jsav_valid
+                diag.log("CompanionServer", "Save Garage inspect valid=\(result.jsav_valid) bytes=\(result.size_bytes)")
+
+            case .checklist:
+                let result = try await client.readSaveGarageChecklist(
+                    data: jsav, filename: filename, userApprovedUpload: true)
+                companionServerStatus =
+                    "Checklist/المهام: \(result.lineCount) سطرًا" +
+                    (result.overallLabel.map { "، الإجمالي: \($0)" } ?? "") + "."
+                companionServerStatusIsError = false
+                diag.log("CompanionServer", "Checklist lines=\(result.lineCount)")
+
+            case .garage:
+                let result = try await client.readSaveGarageGarage(
+                    data: jsav, filename: filename, userApprovedUpload: true)
+                let detail: String
+                if case .object(let object) = result.garage {
+                    detail = "الحقول: \(object.keys.sorted().joined(separator: "، "))"
+                } else if let array = result.garage.arrayValue {
+                    detail = "العناصر: \(array.count)"
+                } else {
+                    detail = "تمت قراءة بيانات Garage."
+                }
+                companionServerStatus = "Garage عبر السيرفر: \(detail)."
+                companionServerStatusIsError = false
+                diag.log("CompanionServer", "Garage read completed")
+
+            case .money:
+                guard let originalMoney, let targetMoney else {
+                    throw SaveEngineError.message("بيانات الأموال المحلية غير جاهزة.")
+                }
+                let inspected = try await client.inspectSaveGarage(
+                    data: jsav, filename: filename, userApprovedUpload: true)
+                guard inspected.jsav_valid, let scan = inspected.money_scan else {
+                    throw SaveEngineError.message(
+                        "السيرفر لم يؤكد صلاحية JSAV أو لم يرجع money_scan. \(inspected.errors.joined(separator: "؛ "))")
+                }
+                let changes = try companionMoneyChanges(
+                    scan: scan, original: originalMoney, target: targetMoney)
+                guard !changes.isEmpty else {
+                    companionServerStatus = "لا توجد تغييرات أموال مختلفة عن القيم الأصلية لإرسالها."
+                    companionServerStatusIsError = false
+                    return
+                }
+                let (result, editedData) = try await client.patchSaveGarageMoneyAndDownloadCopy(
+                    data: jsav,
+                    filename: filename,
+                    changes: changes,
+                    userApprovedUpload: true
+                )
+                let savedURL = try SaveServerClient.writeModifiedCopy(
+                    editedData,
+                    suggestedFileName: result.edited_filename,
+                    expectedSHA256: result.edited_sha256
+                )
+                companionResultURL = savedURL
+                companionServerStatus =
+                    "تم تعديل \(changes.count) قيمة أموال عبر السيرفر وحفظ نسخة منفصلة: " +
+                    "\(savedURL.lastPathComponent). SHA-256: \(result.edited_sha256). الأصل المحلي لم يتغير."
+                companionServerStatusIsError = false
+                diag.log("CompanionServer",
+                         "Money patch changes=\(changes.count) backup=\(result.backup_id) bytes=\(result.edited_size_bytes)")
+            }
+        } catch {
+            let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            companionServerStatus = message
+            companionServerStatusIsError = true
+            diag.log("CompanionServer", "Action \(action.rawValue) failed: \(message)")
+        }
+    }
+
+    private func companionMoneyChanges(scan: CompanionMoneyScan,
+                                       original: MoneyState,
+                                       target: MoneyState) throws -> [CompanionMoneyChange] {
+        let fields: [(inv: Int, hints: [String], before: Int, after: Int, label: String)] = [
+            (0, ["cash", "wallet", "pocket"], original.luciaCash, target.luciaCash, "Lucia cash"),
+            (0, ["bank", "checking", "buckme"], original.luciaBank, target.luciaBank, "Lucia bank"),
+            (0, ["saving", "savings", "family"], original.luciaSavings, target.luciaSavings, "Lucia savings"),
+            (1, ["cash", "wallet", "pocket"], original.jasonCash, target.jasonCash, "Jason cash"),
+            (1, ["bank", "checking", "buckme"], original.jasonBank, target.jasonBank, "Jason bank"),
+            (1, ["saving", "savings", "family"], original.jasonSavings, target.jasonSavings, "Jason savings")
+        ]
+        var changes: [CompanionMoneyChange] = []
+        var used = Set<String>()
+        for field in fields where field.before != field.after {
+            let candidates = scan.items.filter {
+                $0.inv == field.inv && $0.value == field.before &&
+                !used.contains("\($0.inv):\($0.idx)")
+            }
+            let hinted = candidates.filter { item in
+                guard let kind = item.kind?.lowercased() else { return false }
+                return field.hints.contains { kind.contains($0) }
+            }
+            let selected: CompanionMoneyItem?
+            if hinted.count == 1 {
+                selected = hinted.first
+            } else if candidates.count == 1 {
+                selected = candidates.first
+            } else {
+                selected = nil
+            }
+            guard let item = selected else {
+                throw SaveEngineError.message(
+                    "تعذّرت مطابقة \(field.label) بصورة وحيدة في money_scan (مرشحون: \(candidates.count)). لم يُرسل تعديل الأموال.")
+            }
+            used.insert("\(item.inv):\(item.idx)")
+            changes.append(CompanionMoneyChange(
+                inv: item.inv, idx: item.idx, value: item.value, newValue: field.after))
+        }
+        return changes
+    }
+
+    @MainActor
+    private func listCompanionBackups() async {
+        companionServerWorking = true
+        companionServerStatus = nil
+        companionServerStatusIsError = false
+        defer { companionServerWorking = false }
+        do {
+            let backups = try await SaveServerClient(
+                configuration: companionServerConfiguration).listBackups()
+            if backups.isEmpty {
+                companionServerStatus = "لا توجد نسخ احتياطية على السيرفر بعد."
+            } else {
+                let lines = backups.prefix(10).map {
+                    "\($0.filename) — \($0.size_bytes) بايت — \($0.created_at) — \($0.sha256)"
+                }
+                companionServerStatus = "نسخ السيرفر (\(backups.count)):\n" + lines.joined(separator: "\n")
+            }
+            companionServerStatusIsError = false
+        } catch {
+            let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            companionServerStatus = message
+            companionServerStatusIsError = true
+        }
+    }
+
     // MARK: سجل التشخيص
 
     private var diagnosticsCard: some View {
@@ -1190,7 +1597,7 @@ struct ContentView: View {
     }
 
     private var attribution: some View {
-        Text("Based on Save Garage by NotHGM — GPL-3.0 — نسخة معدلة غير رسمية")
+        Text("Based on Save Garage by NotHGM (https://github.com/NotHGM/save-garage) — GPL-3.0 — نسخة معدّلة غير رسمية، وليست Save Garage الرسمية ولا يدعمها NotHGM")
             .font(.caption)
             .foregroundStyle(Color.sgText.opacity(0.5))
             .multilineTextAlignment(.center)
@@ -1582,6 +1989,74 @@ private enum StoredZip {
 }
 
 // MARK: - أزرار
+
+
+private enum CompanionUploadAction: String {
+    case inspect
+    case checklist
+    case garage
+    case money
+
+    var confirmTitle: String {
+        switch self {
+        case .inspect: return "رفع وفحص JSAV"
+        case .checklist: return "رفع وقراءة Checklist"
+        case .garage: return "رفع وقراءة Garage"
+        case .money: return "رفع وتعديل الأموال"
+        }
+    }
+}
+
+private enum CompanionKeychain {
+    private static let service = "com.moath.saveditor.companion-server"
+    private static let account = "api-key"
+
+    static func load() -> String? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne
+        ]
+        var item: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
+              let data = item as? Data else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    static func save(_ value: String) {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            delete()
+            return
+        }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account
+        ]
+        let attributes: [String: Any] = [
+            kSecValueData as String: Data(trimmed.utf8),
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        ]
+        let status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+        if status == errSecItemNotFound {
+            var addQuery = query
+            for (key, value) in attributes { addQuery[key] = value }
+            SecItemAdd(addQuery as CFDictionary, nil)
+        }
+    }
+
+    static func delete() {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account
+        ]
+        SecItemDelete(query as CFDictionary)
+    }
+}
 
 private struct PrimaryButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
