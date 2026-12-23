@@ -1,0 +1,14 @@
+services:
+  save-server:
+    build: .
+    container_name: moath-save-server
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env
+    volumes:
+      - save_backups:/data/backups
+    restart: unless-stopped
+
+volumes:
+  save_backups:
