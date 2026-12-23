@@ -140,13 +140,10 @@ struct ContentView: View {
         .background(Color.sgBackground.ignoresSafeArea())
         .foregroundStyle(Color.sgText)
         .task { await prepareKeys() }
-        .alert("تجربة الرفع المباشر", isPresented: $showUploadConfirm) {
-            Button("إلغاء", role: .cancel) {}
-            Button("جرّب الرفع", role: .destructive) {
-                Task { await uploadModified() }
-            }
+        .alert("الرفع السحابي غير مدعوم", isPresented: $showUploadConfirm) {
+            Button("حسناً", role: .cancel) {}
         } message: {
-            Text("النتيجة المثبتة: حتى بعد SISU الكامل ووصول TitleToken، رفض Xbox أخذ قفل الكتابة برمز 2016 موقّعاً وغير موقّع. الرفع المباشر من الجوال محجوب بسياسة منصة، والزر أدناه فحص تجريبي فقط وليس وعداً بالنجاح.\n\nالخيار العملي: جهّز حزمة ZIP وارفعها من Windows موثوق عبر Xbox app / Save Garage. إن جرّبت الفحص ونجح فسيستبدل التخزينة؛ أغلق اللعبة على الكونسول أولاً.")
+            Text("الرفع السحابي غير مدعوم حاليًا بسبب قيود صلاحيات Xbox Connected Storage.\n\nلا يرسل التطبيق أي طلبات كتابة أو قفل إلى Xbox. يمكنك استخدام التصدير المحلي لحفظ أو مشاركة ملف ZIP المعدّل بشكل مستقل عن Xbox، دون حذف النسخة الأصلية أو النسخة الاحتياطية.")
         }
     }
 
@@ -1073,9 +1070,9 @@ struct ContentView: View {
     // MARK: الرفع
 
     private var uploadCard: some View {
-        card(title: "إرسال التعديل إلى Xbox", icon: "square.and.arrow.up.fill") {
+        card(title: "التصدير المحلي والرفع السحابي", icon: "archivebox.fill") {
             VStack(alignment: .leading, spacing: 10) {
-                Text("القراءة والتنزيل والتعديل تعمل من الجوال. الرفع المباشر محجوب مثبتاً برمز 2016 حتى بعد SISU وTitleToken؛ جهّز حزمة ZIP للإرسال من Windows موثوق عبر Xbox app / Save Garage.")
+                Text("القراءة والتنزيل والتحرير المحلي وتصدير ZIP تعمل بشكل مستقل عن Xbox، دون حذف النسخة الأصلية أو النسخة الاحتياطية.")
                     .font(.subheadline)
                     .foregroundStyle(Color.sgText.opacity(0.85))
                 Button {
@@ -1083,7 +1080,7 @@ struct ContentView: View {
                 } label: {
                     HStack {
                         if working { ProgressView().tint(.white) }
-                        Text("تجهيز حزمة التخزينة المعدلة")
+                        Text("تصدير حزمة ZIP محليًا")
                     }
                     .frame(maxWidth: .infinity)
                 }
@@ -1091,22 +1088,27 @@ struct ContentView: View {
                 .disabled(busy)
                 if let exportURL {
                     ShareLink(item: exportURL) {
-                        Label("مشاركة الحزمة المعدلة ZIP", systemImage: "square.and.arrow.up")
+                        Label("حفظ أو مشاركة ملف ZIP المعدّل", systemImage: "square.and.arrow.up")
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(SecondaryButtonStyle())
-                    Text("الحزمة محفوظة أيضاً في Documents/Exports. لا ترفعها إلا للحساب نفسه، واحتفظ بالنسخة الاحتياطية الأصلية.")
+                    Text("محفوظ محليًا في Documents/Exports. هذه العملية لا ترفع التخزينة إلى Xbox، والنسخة الأصلية والاحتياطية محفوظتان.")
                         .font(.footnote)
                         .foregroundStyle(Color.sgText.opacity(0.7))
                 }
                 Button {
+                    infoText = "الرفع السحابي غير مدعوم حاليًا بسبب قيود صلاحيات Xbox Connected Storage."
+                    diag.log("Upload", "تم إيقاف الرفع السحابي محليًا دون أي طلب شبكة (قيود صلاحيات Xbox Connected Storage / 2016).")
                     showUploadConfirm = true
                 } label: {
-                    Text("فحص الرفع المباشر (متوقع رفضه 2016)")
+                    Text("الرفع السحابي غير مدعوم حاليًا")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(SecondaryButtonStyle())
                 .disabled(busy)
+                Text("الرفع السحابي غير مدعوم حاليًا بسبب قيود صلاحيات Xbox Connected Storage.")
+                    .font(.footnote)
+                    .foregroundStyle(Color.sgText.opacity(0.75))
             }
         }
     }
@@ -1413,7 +1415,7 @@ struct ContentView: View {
             let url = try writeExportPackage(package)
             exportURL = url
             diag.log("Export", "تم تجهيز حزمة معدلة: \(url.lastPathComponent)")
-            successText = "تم تجهيز الحزمة المعدلة. شارك ملف ZIP إلى Windows موثوق وأرسله عبر Xbox app / Save Garage؛ الرفع من الجوال محجوب 2016."
+            successText = "تم تصدير حزمة ZIP المعدّلة محليًا في Documents/Exports. لم يتم رفع التخزينة إلى Xbox، والنسخة الأصلية والاحتياطية ما زالتا محفوظتين."
         } catch {
             showError("فشل تجهيز حزمة التخزينة المعدلة", error)
         }
@@ -1477,31 +1479,8 @@ struct ContentView: View {
 
     @MainActor
     private func uploadModified() async {
-        errorText = nil
-        successText = nil
-        working = true
-        workingText = "جارٍ تطبيق التعديلات وإعادة تشفير التخزينة…"
-        defer { working = false; workingText = "" }
-        do {
-            let package = try makeModifiedPackage()
-            let save = package.save
-            let modifiedJSAV = package.jsav
-            let modifiedASAV = package.asav
-            let modifiedAtoms = package.atoms
-            let target = package.target
-            workingText = "جارٍ تجربة الرفع المباشر إلى Xbox…"
-            try await xbox.upload(save: save, modifiedAtoms: modifiedAtoms)
-            diag.log("Upload", "تم رفع التخزينة المعدلة إلى Xbox (\(modifiedAtoms.keys.sorted().joined(separator: ", "))).")
-            successText = "تم الرفع بنجاح! افتح اللعبة على الإكس بوكس وستصلك التخزينة المعدلة."
-            // القيم المرفوعة تصبح هي «الحالية» الآن.
-            originalMoney = target
-            featureState = FeatureEditor.scan(jsav: modifiedJSAV)
-            featureOptions = FeatureOptions()
-            self.jsav = modifiedJSAV
-            self.originalASAV = modifiedASAV
-        } catch {
-            showError("فشل تعديل أو رفع التخزينة", error)
-        }
+        infoText = "الرفع السحابي غير مدعوم حاليًا بسبب قيود صلاحيات Xbox Connected Storage."
+        diag.log("Upload", "تم منع استدعاء الرفع السحابي محليًا دون أي طلب شبكة.")
     }
 
     private func setAllToMax() {
