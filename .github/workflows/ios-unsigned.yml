@@ -3,7 +3,7 @@ name: iOS Unsigned IPA
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, "ios-port/save-garage-integration"]
     paths:
       - "App/**"
       - "project.yml"
@@ -41,6 +41,13 @@ jobs:
             -derivedDataPath "$RUNNER_TEMP/DerivedData" \
             CODE_SIGNING_ALLOWED=NO \
             build
+
+      - name: Verify app bundle
+        run: |
+          APP_PATH="$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos/MOATH Save Editor.app"
+          test -d "$APP_PATH"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_PATH/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$APP_PATH/Info.plist"
 
       - name: Package unsigned IPA
         run: |
