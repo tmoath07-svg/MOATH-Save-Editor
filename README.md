@@ -12,6 +12,25 @@ The implementation will reuse compatible open-source components rather than recr
 
 The upstream Xbox cloud workflow depends on Windows/Xbox-app sign-in behavior. That component is not directly portable to iOS, so local file editing and Xbox cloud transfer are treated as separate capabilities.
 
+## Optional Companion Server
+
+The app includes the optional FastAPI Companion Server in `Server/` and a
+disabled-by-default iOS connection card with a configurable LAN/hosting
+address and an API key stored in Keychain. Local editing/export works without
+it. Uploads happen only after an explicit per-action confirmation; edited
+results are downloaded as separate SHA-256-verified copies and never replace
+the local original. The typed client covers the real API v1 routes in
+`API/contract.md`, including health/engine status, reference inspect/edit/jobs,
+backups/download, and Save Garage JSAV inspect/money/savedit/checklist/garage/
+share endpoints. Save Garage endpoints return HTTP 503 until the upstream
+engine is mounted by the server operator; see
+[docs/COMPANION_SERVER_INTEGRATION.md](docs/COMPANION_SERVER_INTEGRATION.md)
+and [Server/README.md](Server/README.md).
+
+Based on Save Garage by NotHGM (https://github.com/NotHGM/save-garage).
+This is a modified, unofficial version and is not made, checked, or supported
+by NotHGM. See `NOTICE` before distributing any mounted upstream engine.
+
 ## Goals
 
 - Native SwiftUI interface for iPhone and iPad.
@@ -32,6 +51,8 @@ The upstream Xbox cloud workflow depends on Windows/Xbox-app sign-in behavior. T
 
 - `App/` — SwiftUI application.
 - `Core/` — Rust library for safe, format-agnostic parsing primitives.
+- `Server/` — optional FastAPI Companion Server.
+- `API/` — REST API contract.
 - `.github/workflows/ios-unsigned.yml` — unsigned iOS build workflow.
 
 ## Build
