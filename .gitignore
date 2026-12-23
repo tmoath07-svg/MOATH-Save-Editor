@@ -14,3 +14,5 @@ __pycache__/
 Server/.env
 Server/.venv/
 SaveGarage/
+
+deploy/oracle/.env
