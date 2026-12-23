@@ -1,0 +1,19 @@
+MOATH Save Companion Server
+============================
+
+NOTE ON UPSTREAM ATTRIBUTION (GPLv3 Section 7):
+If you integrate any code from Save Garage (https://github.com/NotHGM/save-garage)
+into the `SaveGarage/` adapter module, you MUST comply with GNU GPL v3 and NotHGM's
+Section 7 additional terms:
+
+1. Retain the exact attribution line in your README and in-app legal/credits notices:
+   "Based on Save Garage by NotHGM (https://github.com/NotHGM/save-garage)"
+2. Clearly state that this is a modified version and NOT the official Save Garage,
+   and do not suggest that NotHGM makes, checks, or supports it.
+3. Under Section 7(e), use a DIFFERENT product name and logo (do not distribute a
+   modified version under the trademarked "Save Garage" name or logo).
+4. Do NOT redistribute copyrighted game assets (e.g., Rockstar Games / Take-Two art).
+5. Preserve third-party notices for any MIT/OFL/ISC dependencies you reuse.
+
+This starter backend package itself contains original, clean-room FastAPI scaffolding
+and does NOT bundle upstream Save Garage code, keys, or game assets.
