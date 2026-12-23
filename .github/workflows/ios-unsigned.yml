@@ -18,7 +18,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -39,8 +39,16 @@ jobs:
 
       - name: Run iOS unit tests
         run: |
+          xcodebuild -downloadPlatform iOS || true
           xcodebuild -project MOATHSaveEditor.xcodeproj -scheme MOATHSaveEditor -showdestinations || true
+          xcrun simctl list runtimes || true
           xcrun simctl list devices available || true
+          if ! xcrun simctl list devices available | grep -qE '\([0-9A-F-]{36}\) \((Booted|Shutdown)\)'; then
+            RUNTIME_ID="$(xcrun simctl list runtimes | sed -nE 's/.*(com\.apple\.CoreSimulator\.SimRuntime\.iOS-[0-9-]+).*/\1/p' | tail -n 1)"
+            echo "Creating simulator with runtime: $RUNTIME_ID"
+            test -n "$RUNTIME_ID"
+            xcrun simctl create "MOATH Test iPhone" "iPhone 16" "$RUNTIME_ID" || xcrun simctl create "MOATH Test iPhone" "iPhone 15" "$RUNTIME_ID"
+          fi
           DESTINATION_ID="$(xcrun simctl list devices available | sed -nE 's/.*\(([0-9A-F-]{36})\) \((Booted|Shutdown)\).*/\1/p' | head -n 1)"
           if [ -z "$DESTINATION_ID" ]; then
             DESTINATION_ID="$(xcodebuild \
