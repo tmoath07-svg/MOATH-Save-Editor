@@ -1,0 +1,81 @@
+name: Save Companion Server CI
+
+on:
+  push:
+    branches:
+      - "feat/save-garage-server"
+      - "ios-port/save-garage-integration"
+      - "integration/companion-server"
+      - "main"
+    paths:
+      - "Server/**"
+      - "API/**"
+      - "App/Integration/**"
+      - "Tests/**"
+      - "SaveGarage/**"
+      - ".github/workflows/server-ci.yml"
+  pull_request:
+    paths:
+      - "Server/**"
+      - "API/**"
+      - "App/Integration/**"
+      - "Tests/**"
+      - "SaveGarage/**"
+
+jobs:
+  backend-tests:
+    name: Backend Unit & Live HTTP Cycle
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install backend dependencies
+        run: pip install -r Server/requirements.txt
+      - name: Run backend tests without mounted engine (honest skips)
+        run: python -m unittest discover -s Tests -v
+
+  upstream-engine-integration:
+    name: Upstream Save Garage v1.68.0 Integration
+    runs-on: ubuntu-latest
+    needs: backend-tests
+    steps:
+      - uses: actions/checkout@v4
+      - name: Checkout pinned upstream Save Garage (not vendored)
+        uses: actions/checkout@v4
+        with:
+          repository: NotHGM/save-garage
+          ref: v1.68.0
+          path: SaveGarage
+      - name: Verify upstream license files and modules
+        run: |
+          test "$(git -C SaveGarage rev-parse HEAD)" = "da8146b590c906e305907dce0ddb3785ef7634c6"
+          test -f SaveGarage/LICENSE
+          test -f SaveGarage/NOTICE
+          test -f SaveGarage/CREDITS.md
+          for module in xboxsave platforms money savedit vehicleshare outfitshare checklist garage featurelib; do
+            test -f "SaveGarage/engine/$module.py"
+          done
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install backend + verified upstream dependencies
+        run: |
+          pip install -r Server/requirements.txt
+          pip install -r Server/requirements-save-garage.txt
+      - name: Run full server suite with real engine
+        env:
+          SAVE_GARAGE_ENGINE_DIR: ${{ github.workspace }}/SaveGarage
+        run: python -m unittest discover -s Tests -v
+
+  docker-build:
+    name: Docker Build Verification
+    runs-on: ubuntu-latest
+    needs: backend-tests
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build base backend image
+        run: docker build -t moath-save-server:ci ./Server
+      - name: Build image with upstream dependency layer
+        run: docker build --build-arg INSTALL_UPSTREAM_DEPS=true -t moath-save-server:ci-upstream ./Server
