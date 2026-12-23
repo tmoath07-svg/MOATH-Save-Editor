@@ -61,7 +61,7 @@ enum XboxError: Error, LocalizedError {
                 text += " (\(code))"
             }
             if code == "2016" {
-                text += " — رفض سياسة منصة Xbox لكتابة Connected Storage من هذا العميل حتى بعد SISU وTitleToken؛ تسجيل الخروج والدخول لن يصلحه. استخدم تصدير الحزمة والإرسال من Windows موثوق عبر Xbox app / Save Garage"
+                text += " — Xbox رفض الكتابة برمز 2016 (Platform restriction). تسجيل الدخول وTitleToken نجحا؛ هذا العميل يرسل Connected Storage مباشرة ولا يستخدم وسيط Xbox app على Windows. لن تفيد إعادة التوقيع أو تسجيل الدخول. لم يُنشأ قفل، وتم إيقاف إعادة المحاولة."
                 return text
             }
             switch status {
@@ -1508,8 +1508,10 @@ final class XboxClient: ObservableObject {
     }
 
     private func isLockAuthFailure(_ error: XboxError) -> Bool {
-        if case .http(let stage, let status, _) = error {
-            return stage == "lock" && (status == 401 || status == 403)
+        if case .http(let stage, let status, let code) = error {
+            // 2016 ليس فشل مصادقة قابلاً لإصلاحه بتبديل التوقيع؛
+            // إنه رفض سياسة منصة، لذا لا نكرر الطلب بهوية/توقيع آخر.
+            return stage == "lock" && (status == 401 || status == 403) && code != "2016"
         }
         return false
     }
@@ -1635,9 +1637,15 @@ final class XboxClient: ObservableObject {
             primaryError = error
         }
 
-        // 6) فك القفل دائماً، دون حجب الخطأ الأصلي إن وجد
-        do {
-            let unlockResult = try await titleRequest(
+        // 6) لا نرسل DELETE إذا رفض Xbox إنشاء القفل برمز 2016.
+        // هذا رفض صريح قبل إنشاء القفل، وليس قفلاً عالقاً على الخادم.
+        if isDefinitivePlatformLockDenial(primaryError) {
+            UserDefaults.standard.removeObject(forKey: pendingLockDefaultsKey)
+            log.log("unlock", "Xbox رفض إنشاء القفل (2016)؛ لم يُنشأ قفل خادمي، حُذف سجل القفل المحلي دون DELETE")
+        } else {
+            // فك القفل بعد نجاح اكتسابه، أو بعد نتيجة غير حاسمة تستلزم التنظيف.
+            do {
+                let unlockResult = try await titleRequest(
                 stage: "unlock",
                 method: "DELETE",
                 urlString: "\(root)/lock?newSavesUploaded=\(savesUploaded ? "true" : "false")",
@@ -1656,16 +1664,23 @@ final class XboxClient: ObservableObject {
                     )
                 }
             }
-        } catch {
-            log.log("unlock", "تعذّر إرسال فك القفل، بقي القفل مسجلاً محلياً")
-            if primaryError == nil && locked {
-                primaryError = XboxError.message("تم الرفع والتحقق، لكن تعذّر فك القفل")
+            } catch {
+                log.log("unlock", "تعذّر إرسال فك القفل، بقي القفل مسجلاً محلياً")
+                if primaryError == nil && locked {
+                    primaryError = XboxError.message("تم الرفع والتحقق، لكن تعذّر فك القفل")
+                }
             }
         }
 
         if let primaryError {
             throw primaryError
         }
+    }
+
+    private func isDefinitivePlatformLockDenial(_ error: Error?) -> Bool {
+        guard let xboxError = error as? XboxError,
+              case let .http(stage, status, code) = xboxError else { return false }
+        return stage == "lock" && status == 403 && code == "2016"
     }
 
     /// رفع ذرة واحدة جديدة: إنشاء → كتل 4MiB إلى Azure Blob → commit.
