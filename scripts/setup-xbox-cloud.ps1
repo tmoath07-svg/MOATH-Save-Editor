@@ -29,4 +29,8 @@ foreach ($package in $packages) {
 }
 
 Write-Host 'Opening Xbox app. Sign in there with the same Xbox account.' -ForegroundColor Yellow
-Start-Process 'shell:AppsFolder\Microsoft.GamingApp_8wekyb3d8bbwe!App'
+$xboxApp = Get-StartApps | Where-Object { $_.Name -eq 'Xbox' -or $_.AppID -like 'Microsoft.GamingApp*' } | Select-Object -First 1
+if (-not $xboxApp) {
+    throw 'Xbox app is installed but its Start app ID was not found.'
+}
+Start-Process explorer.exe "shell:AppsFolder\$($xboxApp.AppID)"
