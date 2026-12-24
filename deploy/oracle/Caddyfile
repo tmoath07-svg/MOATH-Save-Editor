@@ -1,0 +1,4 @@
+{$SAVE_SERVER_DOMAIN} {
+	encode zstd gzip
+	reverse_proxy save-server:8000
+}

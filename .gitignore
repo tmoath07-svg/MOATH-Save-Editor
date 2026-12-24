@@ -8,3 +8,11 @@ xcuserdata/
 target/
 *.ipa
 *.dSYM
+__pycache__/
+*.pyc
+.venv/
+Server/.env
+Server/.venv/
+SaveGarage/
+
+deploy/oracle/.env

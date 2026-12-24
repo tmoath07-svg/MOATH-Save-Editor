@@ -3,11 +3,13 @@ name: iOS Unsigned IPA
 on:
   workflow_dispatch:
   pull_request:
-    branches: [main]
+    branches: [main, "ios-port/save-garage-integration", "integration/companion-server"]
   push:
-    branches: [main, "ios-port/save-garage-integration"]
+    branches: [main, "ios-port/save-garage-integration", "integration/companion-server"]
     paths:
       - "App/**"
+      - "Support/**"
+      - "Tests/**"
       - "project.yml"
       - ".github/workflows/ios-unsigned.yml"
 
@@ -29,10 +31,57 @@ jobs:
       - name: Install XcodeGen
         run: brew install xcodegen
 
+      - name: Run integration contract tests
+        run: python3 -m unittest discover -s Tests/contract -v
+
       - name: Generate Xcode project
         run: xcodegen generate
 
-      - name: Build unsigned app
+      - name: Run iOS unit tests
+        run: |
+          xcodebuild -downloadPlatform iOS || true
+          xcodebuild -project MOATHSaveEditor.xcodeproj -scheme MOATHSaveEditor -showdestinations || true
+          xcrun simctl list runtimes || true
+          xcrun simctl list devices available || true
+          if ! xcrun simctl list devices available | grep -qE '\([0-9A-F-]{36}\) \((Booted|Shutdown)\)'; then
+            RUNTIME_ID="$(xcrun simctl list runtimes | sed -nE 's/.*(com\.apple\.CoreSimulator\.SimRuntime\.iOS-[0-9-]+).*/\1/p' | tail -n 1)"
+            echo "Creating simulator with runtime: $RUNTIME_ID"
+            test -n "$RUNTIME_ID"
+            xcrun simctl create "MOATH Test iPhone" "iPhone 16" "$RUNTIME_ID" || xcrun simctl create "MOATH Test iPhone" "iPhone 15" "$RUNTIME_ID"
+          fi
+          DESTINATION_ID="$(xcrun simctl list devices available | sed -nE 's/.*\(([0-9A-F-]{36})\) \((Booted|Shutdown)\).*/\1/p' | head -n 1)"
+          if [ -z "$DESTINATION_ID" ]; then
+            DESTINATION_ID="$(xcodebuild \
+              -project MOATHSaveEditor.xcodeproj \
+              -scheme MOATHSaveEditor \
+              -showdestinations 2>/dev/null \
+              | sed -nE 's/.*platform:iOS Simulator[^}]*id:([^,}]+).*/\1/p' \
+              | head -n 1)"
+          fi
+          echo "Simulator destination: $DESTINATION_ID"
+          test -n "$DESTINATION_ID"
+          xcodebuild \
+            -project MOATHSaveEditor.xcodeproj \
+            -scheme MOATHSaveEditor \
+            -configuration Debug \
+            -destination "id=$DESTINATION_ID" \
+            -derivedDataPath "$RUNNER_TEMP/TestDerivedData" \
+            CODE_SIGNING_ALLOWED=NO \
+            test
+
+      - name: Build Debug app for device
+        run: |
+          xcodebuild \
+            -project MOATHSaveEditor.xcodeproj \
+            -scheme MOATHSaveEditor \
+            -configuration Debug \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath "$RUNNER_TEMP/DebugDerivedData" \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Build unsigned Release app
         run: |
           xcodebuild \
             -project MOATHSaveEditor.xcodeproj \
@@ -50,6 +99,8 @@ jobs:
           test -d "$APP_PATH"
           /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_PATH/Info.plist"
           /usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$APP_PATH/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :NSLocalNetworkUsageDescription' "$APP_PATH/Info.plist"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :NSAppTransportSecurity:NSAllowsLocalNetworking' "$APP_PATH/Info.plist")" = "true"
 
       - name: Package unsigned IPA
         run: |

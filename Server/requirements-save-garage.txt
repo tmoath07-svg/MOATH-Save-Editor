@@ -1,0 +1,4 @@
+# Verified dependencies from https://github.com/NotHGM/save-garage/blob/main/requirements.txt
+# Enable in Docker with: docker build --build-arg INSTALL_UPSTREAM_DEPS=true ./Server
+cryptography>=41.0.0,<45.0.0
+psutil>=7.0.0,<8.0.0

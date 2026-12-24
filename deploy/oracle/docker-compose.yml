@@ -1,0 +1,44 @@
+services:
+  save-server:
+    build:
+      context: ../../Server
+      dockerfile: Dockerfile
+      args:
+        INSTALL_UPSTREAM_DEPS: "true"
+    container_name: moath-save-server
+    restart: unless-stopped
+    environment:
+      SAVE_SERVER_ENV: production
+      SAVE_SERVER_API_KEY: ${SAVE_SERVER_API_KEY:?Set SAVE_SERVER_API_KEY in deploy/oracle/.env}
+      SAVE_SERVER_CORS_ORIGINS: ""
+      SAVE_SERVER_LOG_LEVEL: INFO
+      SAVE_SERVER_BACKUP_DIR: /data/backups
+      SAVE_GARAGE_ENGINE_DIR: /opt/save-garage
+      PORT: "8000"
+    volumes:
+      - save_backups:/data/backups
+      - ../../SaveGarage:/opt/save-garage:ro
+    expose:
+      - "8000"
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: moath-save-caddy
+    restart: unless-stopped
+    depends_on:
+      - save-server
+    environment:
+      SAVE_SERVER_DOMAIN: ${SAVE_SERVER_DOMAIN:?Set SAVE_SERVER_DOMAIN in deploy/oracle/.env}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  save_backups:
+  caddy_data:
+  caddy_config:
