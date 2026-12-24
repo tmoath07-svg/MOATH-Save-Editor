@@ -1127,16 +1127,18 @@ struct ContentView: View {
                         .foregroundStyle(Color.sgText.opacity(0.7))
                 }
                 Button {
-                    infoText = "الرفع السحابي غير مدعوم حاليًا بسبب قيود صلاحيات Xbox Connected Storage."
-                    diag.log("Upload", "تم إيقاف الرفع السحابي محليًا دون أي طلب شبكة (قيود صلاحيات Xbox Connected Storage / 2016).")
-                    showUploadConfirm = true
+                    UIPasteboard.general.string = "irm https://raw.githubusercontent.com/tmoath07-svg/MOATH-Save-Editor/integration/companion-server/scripts/setup-xbox-cloud.ps1 | iex"
+                    diag.log("CloudWindows", "تم نسخ أمر تجهيز Xbox السحابي وفتح AppOnFly.")
+                    if let url = URL(string: "https://app.apponfly.com/trial") {
+                        UIApplication.shared.open(url)
+                    }
                 } label: {
-                    Text("الرفع السحابي غير مدعوم حاليًا")
+                    Label("فتح Windows السحابي ونسخ أمر التجهيز", systemImage: "cloud.fill")
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(SecondaryButtonStyle())
+                .buttonStyle(PrimaryButtonStyle())
                 .disabled(busy)
-                Text("الرفع السحابي غير مدعوم حاليًا بسبب قيود صلاحيات Xbox Connected Storage.")
+                Text("بضغطة واحدة يفتح AppOnFly وينسخ أمر التجهيز. داخل Windows افتح PowerShell والصق الأمر مرة واحدة؛ سيثبّت Gaming Services وXbox Identity Provider وXbox app ثم يفتح Xbox لتسجيل الدخول هناك بالحساب نفسه. جلسة التطبيق لا تنتقل للسحابي لأسباب أمنية.")
                     .font(.footnote)
                     .foregroundStyle(Color.sgText.opacity(0.75))
             }
