@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 import CryptoKit
 import Security
+import SafariServices
 
 // MARK: - الألوان (قيم لونية من Save Garage)
 
@@ -115,6 +116,7 @@ struct ContentView: View {
     @State private var successText: String?
     @State private var infoText: String?
     @State private var showUploadConfirm = false
+    @State private var showCloudWindows = false
     @State private var exportURL: URL?
     @State private var selfTestResults: [String] = []
 
@@ -169,6 +171,12 @@ struct ContentView: View {
             Button("إلغاء", role: .cancel) { companionPendingAction = nil }
         } message: {
             Text("سيُرسل التطبيق نسخة من JSAV المفكوك حاليًا إلى عنوان السيرفر الذي أدخلته فقط. لن يُستبدل الأصل المحلي، وأي نتيجة معدّلة ستُحفظ كنسخة منفصلة بعد التحقق من SHA-256.")
+        }
+        .sheet(isPresented: $showCloudWindows) {
+            if let url = URL(string: "https://app.apponfly.com/trial") {
+                CloudWindowsView(url: url)
+                    .ignoresSafeArea()
+            }
         }
         .alert("الرفع السحابي غير مدعوم", isPresented: $showUploadConfirm) {
             Button("حسناً", role: .cancel) {}
@@ -1129,9 +1137,7 @@ struct ContentView: View {
                 Button {
                     UIPasteboard.general.string = "irm https://raw.githubusercontent.com/tmoath07-svg/MOATH-Save-Editor/integration/companion-server/scripts/setup-xbox-cloud.ps1 | iex"
                     diag.log("CloudWindows", "تم نسخ أمر تجهيز Xbox السحابي وفتح AppOnFly.")
-                    if let url = URL(string: "https://app.apponfly.com/trial") {
-                        UIApplication.shared.open(url)
-                    }
+                    showCloudWindows = true
                 } label: {
                     Label("فتح Windows السحابي ونسخ أمر التجهيز", systemImage: "cloud.fill")
                         .frame(maxWidth: .infinity)
@@ -2099,4 +2105,17 @@ private enum SaveEditorUIError: LocalizedError {
         case .message(let text): return text
         }
     }
+}
+
+
+private struct CloudWindowsView: UIViewControllerRepresentable {
+    let url: URL
+
+    func makeUIViewController(context: Context) -> SFSafariViewController {
+        let configuration = SFSafariViewController.Configuration()
+        configuration.entersReaderIfAvailable = false
+        return SFSafariViewController(url: url, configuration: configuration)
+    }
+
+    func updateUIViewController(_ uiViewController: SFSafariViewController, context: Context) {}
 }
