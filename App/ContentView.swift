@@ -117,6 +117,7 @@ struct ContentView: View {
     @State private var infoText: String?
     @State private var showUploadConfirm = false
     @State private var showCloudWindows = false
+    @State private var cloudText = ""
     @State private var exportURL: URL?
     @State private var selfTestResults: [String] = []
 
@@ -1134,6 +1135,21 @@ struct ContentView: View {
                         .font(.footnote)
                         .foregroundStyle(Color.sgText.opacity(0.7))
                 }
+                TextField("اكتب هنا بلوحة الآيباد ثم انسخ والصق في السحابي", text: $cloudText)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .padding(12)
+                    .background(Color.sgCard)
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                Button {
+                    UIPasteboard.general.string = cloudText
+                    diag.log("CloudWindows", "تم نسخ نص المستخدم للصقه في Windows السحابي.")
+                } label: {
+                    Label("نسخ النص للسحابي", systemImage: "doc.on.doc")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(SecondaryButtonStyle())
+                .disabled(cloudText.isEmpty)
                 Button {
                     UIPasteboard.general.string = "irm https://raw.githubusercontent.com/tmoath07-svg/MOATH-Save-Editor/integration/companion-server/scripts/setup-xbox-cloud.ps1 | iex"
                     diag.log("CloudWindows", "تم نسخ أمر تجهيز Xbox السحابي وفتح AppOnFly.")
